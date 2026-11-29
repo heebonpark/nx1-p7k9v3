@@ -338,13 +338,37 @@ async function main() {
   if (!apiKey) throw new Error('PUBLIC_DATA_API_KEY (또는 core.enc vaultKeys.dataGo) 를 찾을 수 없습니다.');
   const kp = apiKey.includes('%') ? apiKey : encodeURIComponent(apiKey);
 
+  const CLOSED_DAYS = 60;
   const cutoffDateObj = new Date(kstNow.getTime() - WINDOW_DAYS * 86400000);
   const cutoffIso = cutoffDateObj.toISOString().slice(0, 10);
-  console.log(`🌱 씨드맵 PRO 전국 17개 시도 40대 업종 수집 시작 (기준: ${todayKst}, 최근 ${WINDOW_DAYS}일 ≥ ${cutoffIso})...`);
+  const closed30Iso = new Date(kstNow.getTime() - 30 * 86400000).toISOString().slice(0, 10);
+  const closed31Iso = new Date(kstNow.getTime() - 31 * 86400000).toISOString().slice(0, 10);
+  const closed60Iso = new Date(kstNow.getTime() - CLOSED_DAYS * 86400000).toISOString().slice(0, 10);
+  console.log(`🌱 씨드맵 PRO 전국 17개 시도 40대 업종 수집 시작 (기준: ${todayKst}, 신규 ${WINDOW_DAYS}일 ≥ ${cutoffIso} · 폐업공실 ${CLOSED_DAYS}일 ≥ ${closed60Iso})...`);
 
   const slugToNewIdx = new Map(CATEGORIES.map((c, idx) => [c[0], idx]));
   const dedup = new Map();
   const geoCache = new Map(); // cleanedAddr -> [lat, lon]
+
+  const calcScore = (st, permitDt, updtDt, closeDt, areaPy, stratPts) => {
+    if (st === 3) {
+      const dClose = daysBetween(closeDt || updtDt, todayKst);
+      const rec = (dClose >= 0 && dClose <= 14) ? 38 : (dClose <= 30 ? 32 : (dClose <= 60 ? 24 : 10));
+      const areaPts = areaPy >= 100 ? 28 : (areaPy >= 50 ? 22 : (areaPy >= 20 ? 15 : 8));
+      return Math.min(100, rec + areaPts + stratPts + 14);
+    }
+    const dPermit = daysBetween(permitDt, todayKst);
+    const dUpdt = daysBetween(updtDt, todayKst);
+    let recencyPts = 10;
+    if (dPermit >= 0 && dPermit <= 7) recencyPts = 40;
+    else if (dPermit >= 0 && dPermit <= 14) recencyPts = 35;
+    else if (dPermit >= 0 && dPermit <= 30) recencyPts = 28;
+    else if (dUpdt >= 0 && dUpdt <= 7) recencyPts = 22;
+    else if (dUpdt >= 0 && dUpdt <= 14) recencyPts = 16;
+    const statusPts = st === 1 ? 25 : 12;
+    const areaPts = areaPy >= 100 ? 20 : (areaPy >= 50 ? 15 : (areaPy >= 20 ? 10 : 5));
+    return Math.min(100, recencyPts + statusPts + areaPts + stratPts);
+  };
 
   // Resilient incremental merge from existing seedmap.enc (remaps old catIdx by slug + fixes Gwangju sd/rid + preserves geocoded coords!)
   if (fs.existsSync(path.join(DATA_DIR, 'seedmap.enc')) && !hasFlag('fresh')) {
@@ -353,32 +377,24 @@ async function main() {
       const oldCats = prevData.cats || [];
       let keptPrev = 0, fixedGj = 0;
       for (const r of (prevData.rows || [])) {
-        const [id, nm, oldCatIdx, st, permitDt, updtDt, areaPy, lat, lon, oldRid, oldSd, oldSgg, addr, tel, bizType, oldScore] = r;
+        const [id, nm, oldCatIdx, st, permitDt, updtDt, areaPy, lat, lon, oldRid, oldSd, oldSgg, addr, tel, bizType, oldScore, oldKind, oldCloseDt] = r;
         const slug = oldCats[oldCatIdx]?.[0];
         const newCatIdx = slugToNewIdx.get(slug);
         if (newCatIdx === undefined) continue;
-        const inWin = (permitDt && permitDt >= cutoffIso) || (updtDt && updtDt >= cutoffIso);
+        const closeDt = oldCloseDt || (st === 3 ? updtDt : '');
+        const inWin = st === 3
+          ? (closeDt && daysBetween(closeDt, todayKst) >= 0 && daysBetween(closeDt, todayKst) <= CLOSED_DAYS)
+          : ((permitDt && permitDt >= cutoffIso) || (updtDt && updtDt >= cutoffIso));
         if (!inWin) continue;
-        // Re-run matchRegion on existing rows so Gwangju ('전남광주통합특별시') gets fixed immediately!
         const { rid, sd, sgg } = matchRegion(addr);
         if (!sd) continue;
         if (sd === '24' && oldSd !== '24') fixedGj++;
         const kind = st === 3 ? 3 : ((permitDt && permitDt >= cutoffIso) ? 1 : 2);
         const stratPts = CATEGORIES[newCatIdx][3];
-        const dPermit = daysBetween(permitDt, todayKst);
-        const dUpdt = daysBetween(updtDt, todayKst);
-        let recencyPts = 10;
-        if (dPermit >= 0 && dPermit <= 7) recencyPts = 40;
-        else if (dPermit >= 0 && dPermit <= 14) recencyPts = 35;
-        else if (dPermit >= 0 && dPermit <= 30) recencyPts = 28;
-        else if (dUpdt >= 0 && dUpdt <= 7) recencyPts = 22;
-        else if (dUpdt >= 0 && dUpdt <= 14) recencyPts = 16;
-        const statusPts = st === 1 ? 25 : (st === 2 ? 12 : 8);
-        const areaPts = areaPy >= 100 ? 20 : (areaPy >= 50 ? 15 : (areaPy >= 20 ? 10 : 5));
-        const score = Math.min(100, recencyPts + statusPts + areaPts + stratPts);
+        const score = calcScore(st, permitDt, updtDt, closeDt, areaPy, stratPts);
 
         const dk = `${newCatIdx}|${String(nm).replace(/\s+/g, '').toLowerCase()}|${String(addr).replace(/\s+/g, '').slice(0, 32)}`;
-        dedup.set(dk, { id, nm, catIdx: newCatIdx, st, permitDt, updtDt, areaPy, lat, lon, rid, sd, sgg, addr, tel, bizType, score, kind });
+        dedup.set(dk, { id, nm, catIdx: newCatIdx, st, permitDt, updtDt, areaPy, lat, lon, rid, sd, sgg, addr, tel, bizType, score, kind, closeDt });
         if (lat && lon) geoCache.set(cleanAddrForGeocode(addr), [lat, lon]);
         keptPrev++;
       }
@@ -391,6 +407,58 @@ async function main() {
   let apiCalls = 0, rawScanned = 0, okSvcs = 0;
   const targetIndices = CATEGORIES.map((_, idx) => idx).filter((idx) => !ONLY_SLUGS.size || ONLY_SLUGS.has(CATEGORIES[idx][0]));
 
+  const ingestItem = (it, catIdx, slug, stratPts, closedPass = false) => {
+    const nm = String(it.BPLC_NM || '').trim();
+    const road = String(it.ROAD_NM_ADDR || '').trim();
+    const lot = String(it.LOTNO_ADDR || '').trim();
+    const addr = road || lot;
+    if (!nm || !addr) return false;
+
+    const permitDt = normDate(it.LCPMT_YMD);
+    const updtDt = normDate(it.DAT_UPDT_PNT || it.LAST_MDFCN_PNT);
+    const rawCloseDt = normDate(it.CLSBIZ_YMD || it.DCB_YMD);
+    const stRaw = String(it.SALS_STTS_NM || it.TRD_STATE_NM || '').trim();
+    const st = (closedPass || /폐업|취소|말소|직권/.test(stRaw)) ? 3 : (/휴업/.test(stRaw) ? 2 : 1);
+    const closeDt = st === 3 ? (rawCloseDt || updtDt) : '';
+
+    if (st === 3) {
+      const dClose = daysBetween(closeDt, todayKst);
+      if (dClose < 0 || dClose > CLOSED_DAYS) return false;
+    } else {
+      const inWindow = (permitDt && permitDt >= cutoffIso) || (updtDt && updtDt >= cutoffIso);
+      if (!inWindow) return false;
+    }
+
+    const kind = st === 3 ? 3 : ((permitDt && permitDt >= cutoffIso) ? 1 : 2);
+    const areaM2 = Number(String(it.LCTN_AREA || '').replace(/[^\d.]/g, '')) || 0;
+    const areaPy = areaM2 > 0 ? Math.round((areaM2 / 3.3058) * 10) / 10 : 0;
+
+    const x = Number(it.CRD_INFO_X);
+    const y = Number(it.CRD_INFO_Y);
+    const wgs = epsg5174ToWgs84(x, y);
+    const { rid, sd, sgg } = matchRegion(addr);
+    if (!sd) return false;
+
+    const score = calcScore(st, permitDt, updtDt, closeDt, areaPy, stratPts);
+    const bizType = String(it.UPTAE_NM || it.BIZCOND_NM || it.SALS_STTS_DTL_NM || '').trim().slice(0, 24);
+    const tel = String(it.TELNO || it.SITE_TEL || '').trim().slice(0, 20);
+    const dedupKey = `${catIdx}|${nm.replace(/\s+/g, '').toLowerCase()}|${addr.replace(/\s+/g, '').slice(0, 32)}`;
+
+    const prev = dedup.get(dedupKey);
+    const finalLat = wgs ? wgs[0] : (prev?.lat || 0);
+    const finalLon = wgs ? wgs[1] : (prev?.lon || 0);
+    if (!prev || (updtDt >= prev.updtDt) || (st === 3 && !prev.closeDt && closeDt) || (score > prev.score)) {
+      const id = String(it.MNG_NO || `${slug.slice(0, 4)}-${rid}-${dedupKey.slice(0, 20)}`).slice(0, 36);
+      dedup.set(dedupKey, {
+        id, nm: nm.slice(0, 50), catIdx, st, permitDt, updtDt, areaPy,
+        lat: finalLat, lon: finalLon,
+        rid, sd, sgg, addr: addr.slice(0, 90), tel, bizType, score, kind, closeDt,
+      });
+      return true;
+    }
+    return false;
+  };
+
   let catCursor = 0;
   const CONCURRENCY = 4;
   await Promise.all(Array.from({ length: Math.min(CONCURRENCY, targetIndices.length || 1) }, async () => {
@@ -398,10 +466,12 @@ async function main() {
       const catIdx = targetIndices[catCursor++];
       const [slug, label, grpIdx, stratPts, maxPages] = CATEGORIES[catIdx];
       let keptInCat = 0;
+      let closedInCat = 0;
       let stoppedEarly = false;
       const pageTimeout = (slug === 'general_restaurants' || slug === 'rest_cafes' || slug === 'beauty_salons') ? 32000 : 20000;
       let pageErr = '';
 
+      // Pass 1: Recent permits & updates (30 days)
       for (let page = 1; page <= maxPages; page++) {
         let j;
         try {
@@ -420,63 +490,9 @@ async function main() {
 
         let newestOnPage = '';
         for (const it of items) {
-          const nm = String(it.BPLC_NM || '').trim();
-          const road = String(it.ROAD_NM_ADDR || '').trim();
-          const lot = String(it.LOTNO_ADDR || '').trim();
-          const addr = road || lot;
-          if (!nm || !addr) continue;
-
-          const permitDt = normDate(it.LCPMT_YMD);
           const updtDt = normDate(it.DAT_UPDT_PNT || it.LAST_MDFCN_PNT);
-          const refDt = updtDt || permitDt;
           if (updtDt && (!newestOnPage || updtDt > newestOnPage)) newestOnPage = updtDt;
-
-          const inWindow = (permitDt && permitDt >= cutoffIso) || (updtDt && updtDt >= cutoffIso);
-          if (!inWindow) continue;
-
-          const stRaw = String(it.SALS_STTS_NM || it.TRD_STATE_NM || '').trim();
-          const st = /폐업|취소|말소|직권/.test(stRaw) ? 3 : (/휴업/.test(stRaw) ? 2 : 1);
-          if (st === 3 && daysBetween(refDt, todayKst) > 14) continue;
-
-          const kind = st === 3 ? 3 : ((permitDt && permitDt >= cutoffIso) ? 1 : 2);
-          const areaM2 = Number(String(it.LCTN_AREA || '').replace(/[^\d.]/g, '')) || 0;
-          const areaPy = areaM2 > 0 ? Math.round((areaM2 / 3.3058) * 10) / 10 : 0;
-
-          const x = Number(it.CRD_INFO_X);
-          const y = Number(it.CRD_INFO_Y);
-          const wgs = epsg5174ToWgs84(x, y);
-          const { rid, sd, sgg } = matchRegion(addr);
-          if (!sd) continue;
-
-          const dPermit = daysBetween(permitDt, todayKst);
-          const dUpdt = daysBetween(updtDt, todayKst);
-          let recencyPts = 10;
-          if (dPermit >= 0 && dPermit <= 7) recencyPts = 40;
-          else if (dPermit >= 0 && dPermit <= 14) recencyPts = 35;
-          else if (dPermit >= 0 && dPermit <= 30) recencyPts = 28;
-          else if (dUpdt >= 0 && dUpdt <= 7) recencyPts = 22;
-          else if (dUpdt >= 0 && dUpdt <= 14) recencyPts = 16;
-
-          const statusPts = st === 1 ? 25 : (st === 2 ? 12 : 8);
-          const areaPts = areaM2 >= 330 ? 20 : (areaM2 >= 165 ? 15 : (areaM2 >= 66 ? 10 : 5));
-          const score = Math.min(100, recencyPts + statusPts + areaPts + stratPts);
-
-          const bizType = String(it.UPTAE_NM || it.BIZCOND_NM || it.SALS_STTS_DTL_NM || '').trim().slice(0, 24);
-          const tel = String(it.TELNO || it.SITE_TEL || '').trim().slice(0, 20);
-          const dedupKey = `${catIdx}|${nm.replace(/\s+/g, '').toLowerCase()}|${addr.replace(/\s+/g, '').slice(0, 32)}`;
-
-          const prev = dedup.get(dedupKey);
-          const finalLat = wgs ? wgs[0] : (prev?.lat || 0);
-          const finalLon = wgs ? wgs[1] : (prev?.lon || 0);
-          if (!prev || (updtDt >= prev.updtDt) || (score > prev.score)) {
-            const id = String(it.MNG_NO || `${slug.slice(0, 4)}-${rid}-${dedupKey.slice(0, 20)}`).slice(0, 36);
-            dedup.set(dedupKey, {
-              id, nm: nm.slice(0, 50), catIdx, st, permitDt, updtDt, areaPy,
-              lat: finalLat, lon: finalLon,
-              rid, sd, sgg, addr: addr.slice(0, 90), tel, bizType, score, kind,
-            });
-            keptInCat++;
-          }
+          if (ingestItem(it, catIdx, slug, stratPts, false)) keptInCat++;
         }
         if (newestOnPage && newestOnPage < cutoffIso) {
           stoppedEarly = true;
@@ -485,8 +501,39 @@ async function main() {
         const perPage = Math.max(1, Number(body.numOfRows) || 100);
         if (items.length < perPage) break;
       }
-      if (keptInCat > 0 || !pageErr) okSvcs++;
-      console.log(`  ${keptInCat > 0 ? '✓' : '⚠️'} [${String(catIdx + 1).padStart(2, '0')}/${CATEGORIES.length}] ${label.padEnd(14)} → ${keptInCat.toLocaleString()}건${stoppedEarly ? ' (cutoff)' : ''}${pageErr ? ` (${pageErr})` : ''}`);
+
+      // Pass 2 & 3: Dedicated Closed-Business Pass (0~30d one-month & 31~60d 1~2 months via official CLSBIZ_YMD filter)
+      const closed30MaxP = Math.min(3, Math.max(1, Math.ceil(maxPages / 4)));
+      const closed60MaxP = Math.min(2, Math.max(1, Math.ceil(maxPages / 6)));
+      const closedRanges = [
+        { maxP: closed30MaxP, qs: `&cond[CLSBIZ_YMD::GTE]=${closed30Iso}` },
+        { maxP: closed60MaxP, qs: `&cond[CLSBIZ_YMD::GTE]=${closed60Iso}&cond[CLSBIZ_YMD::LTE]=${closed31Iso}` },
+      ];
+      for (const rng of closedRanges) {
+        for (let page = 1; page <= rng.maxP; page++) {
+          let j;
+          try {
+            const url = `https://apis.data.go.kr/1741000/${slug}/info?serviceKey=${kp}&pageNo=${page}&numOfRows=100&type=json${rng.qs}`;
+            j = await fetchJsonRetry(url, 1, 22000);
+            apiCalls++;
+          } catch {
+            break;
+          }
+          const body = j?.response?.body || {};
+          const rawItems = body?.items?.item;
+          const items = Array.isArray(rawItems) ? rawItems : (rawItems ? [rawItems] : []);
+          if (!items.length) break;
+          rawScanned += items.length;
+          for (const it of items) {
+            if (ingestItem(it, catIdx, slug, stratPts, true)) closedInCat++;
+          }
+          const perPage = Math.max(1, Number(body.numOfRows) || 100);
+          if (items.length < perPage) break;
+        }
+      }
+
+      if (keptInCat > 0 || closedInCat > 0 || !pageErr) okSvcs++;
+      console.log(`  ${(keptInCat + closedInCat) > 0 ? '✓' : '⚠️'} [${String(catIdx + 1).padStart(2, '0')}/${CATEGORIES.length}] ${label.padEnd(14)} → 신규/변동 ${keptInCat.toLocaleString()} · 폐업60일 ${closedInCat.toLocaleString()}${stoppedEarly ? ' (cutoff)' : ''}${pageErr ? ` (${pageErr})` : ''}`);
     }
   }));
 
@@ -522,7 +569,7 @@ async function main() {
   const MAX_ROWS = 40000;
   const finalObjs = rowsObjs.length > MAX_ROWS ? rowsObjs.slice(0, MAX_ROWS) : rowsObjs;
 
-  let recent7 = 0, recent30 = 0, large100 = 0, openCnt = 0, closedCnt = 0, pureNewCnt = 0, changedCnt = 0, withCoord = 0;
+  let recent7 = 0, recent30 = 0, large100 = 0, openCnt = 0, closedCnt = 0, closed0_14 = 0, closed15_30 = 0, closed31_60 = 0, pureNewCnt = 0, changedCnt = 0, withCoord = 0;
   const byGroup = [0, 0, 0, 0, 0];
   const bySido = {};
   const byRid = {}; // rid -> [total, pureNew7, large100]
@@ -534,12 +581,18 @@ async function main() {
 
   const rows = finalObjs.map((x) => {
     const dp = daysBetween(x.permitDt, todayKst);
+    const dc = x.st === 3 ? daysBetween(x.closeDt || x.updtDt, todayKst) : -1;
     const isHot7 = dp >= 0 && dp <= 7 && x.st === 1;
     if (isHot7) recent7++;
     if (dp >= 0 && dp <= 30 && x.st === 1) recent30++;
     if (x.areaPy >= 100) large100++;
     if (x.st === 1) openCnt++;
-    else if (x.st === 3) closedCnt++;
+    else if (x.st === 3) {
+      closedCnt++;
+      if (dc >= 0 && dc <= 14) closed0_14++;
+      else if (dc > 14 && dc <= 30) closed15_30++;
+      else if (dc > 30 && dc <= 60) closed31_60++;
+    }
     if (x.kind === 1) pureNewCnt++;
     else if (x.kind === 2) changedCnt++;
     if (x.lat && x.lon) withCoord++;
@@ -555,7 +608,7 @@ async function main() {
     if (x.kind === 1 && dailyMap.has(x.permitDt)) {
       dailyMap.set(x.permitDt, dailyMap.get(x.permitDt) + 1);
     }
-    return [x.id, x.nm, x.catIdx, x.st, x.permitDt, x.updtDt, x.areaPy, x.lat, x.lon, x.rid, x.sd, x.sgg, x.addr, x.tel, x.bizType, x.score, x.kind];
+    return [x.id, x.nm, x.catIdx, x.st, x.permitDt, x.updtDt, x.areaPy, x.lat, x.lon, x.rid, x.sd, x.sgg, x.addr, x.tel, x.bizType, x.score, x.kind, x.closeDt || ''];
   });
 
   const daily14 = [...dailyMap.entries()]; // [[YYYY-MM-DD, count], ...]
@@ -563,7 +616,9 @@ async function main() {
     syncedAt: todayKst,
     syncedAtKst: kstStamp,
     windowDays: WINDOW_DAYS,
+    closedWindowDays: CLOSED_DAYS,
     cutoffIso,
+    closedCutoffIso: closed60Iso,
     groups: GROUPS,
     cats: CATEGORIES.map(([slug, label, gIdx, stratPts]) => [slug, label, gIdx, stratPts]),
     stats: {
@@ -575,6 +630,10 @@ async function main() {
       large100,
       openCnt,
       closedCnt,
+      closed0_14,
+      closed15_30,
+      closed31_60,
+      closed30: closed0_14 + closed15_30,
       withCoord,
       coordPct: rows.length ? Math.round((withCoord / rows.length) * 1000) / 10 : 0,
       sidoCount: Object.keys(bySido).length,
@@ -583,7 +642,7 @@ async function main() {
     },
     daily14,
     byRid,
-    cols: ['id', 'nm', 'catIdx', 'st', 'permitDt', 'updtDt', 'areaPy', 'lat', 'lon', 'rid', 'sd', 'sgg', 'addr', 'tel', 'bizType', 'score', 'kind'],
+    cols: ['id', 'nm', 'catIdx', 'st', 'permitDt', 'updtDt', 'areaPy', 'lat', 'lon', 'rid', 'sd', 'sgg', 'addr', 'tel', 'bizType', 'score', 'kind', 'closeDt'],
     rows,
   };
 
@@ -600,9 +659,14 @@ async function main() {
     syncedAt: todayKst,
     syncedAtKst: kstStamp,
     windowDays: WINDOW_DAYS,
+    closedWindowDays: CLOSED_DAYS,
     total: rows.length,
     pureNewCnt,
     changedCnt,
+    closedCnt,
+    closed0_14,
+    closed15_30,
+    closed31_60,
     recent7,
     large100,
     coordPct: payload.stats.coordPct,
@@ -615,7 +679,8 @@ async function main() {
   const top10 = finalObjs.filter((x) => x.kind === 1 && (x.areaPy >= 100 || CATEGORIES[x.catIdx][2] === 0 || CATEGORIES[x.catIdx][2] === 4)).slice(0, 10);
   const briefMd = [
     `## 🌱 넥서스원 PRO 씨드맵 일일 브리핑 (${kstStamp})`,
-    `- **전국 ${Object.keys(bySido).length}개 시도 총 ${rows.length.toLocaleString()}건** (순수신규 ${pureNewCnt.toLocaleString()} · 변경신고 ${changedCnt.toLocaleString()} · 공실 ${closedCnt.toLocaleString()})`,
+    `- **전국 ${Object.keys(bySido).length}개 시도 총 ${rows.length.toLocaleString()}건** (순수신규 ${pureNewCnt.toLocaleString()} · 변경신고 ${changedCnt.toLocaleString()} · 폐업공실 ${closedCnt.toLocaleString()})`,
+    `- **🚪 폐업 공실 구간(60일)**: 0~14일 ${closed0_14.toLocaleString()}건 · 14~30일(한달) ${closed15_30.toLocaleString()}건 · 1~2달(31~60일) ${closed31_60.toLocaleString()}건`,
     `- **🔥 7일내 초동선점**: ${recent7.toLocaleString()}건 · **🏢 100평+ 대형**: ${large100.toLocaleString()}건 · **📍 정밀좌표율**: ${payload.stats.coordPct}%`,
     '',
     '### 🏆 오늘의 핵심 고단가 신규인허가 TOP 10 (100평+ · 의료 · 물류)',
@@ -639,7 +704,7 @@ async function main() {
   console.log(`\n🎉 씨드맵 PRO 고도화 암호화 볼트 완료! (${((Date.now() - t0) / 1000).toFixed(1)}초)`);
   console.log(`   • 업종: ${okSvcs}/${targetIndices.length}개 처리 · API ${apiCalls}회 · 브이월드 지오코딩 +${geoFixed}건`);
   console.log(`   • 최종 수록: ${rows.length.toLocaleString()}건 (전국 ${Object.keys(bySido).length}/17개 시도 · 광주=${bySido['24'] || 0}건 · 정밀좌표 ${withCoord.toLocaleString()}건 = ${payload.stats.coordPct}%)`);
-  console.log(`   • 유형 분리: 🆕 순수신규 ${pureNewCnt.toLocaleString()} · 🔄 변경신고 ${changedCnt.toLocaleString()} · 🚪 폐업공실 ${closedCnt.toLocaleString()}`);
+  console.log(`   • 유형 분리: 🆕 순수신규 ${pureNewCnt.toLocaleString()} · 🔄 변경신고 ${changedCnt.toLocaleString()} · 🚪 폐업공실 ${closedCnt.toLocaleString()} (0~14일: ${closed0_14.toLocaleString()} / 14~30일: ${closed15_30.toLocaleString()} / 1~2달: ${closed31_60.toLocaleString()})`);
   console.log(`   • 🔥 7일내 신규: ${recent7.toLocaleString()}건 · 🏢 100평+ 대형: ${large100.toLocaleString()}건`);
   console.log(`   • data/seedmap.enc: ${(newSeedBytes / 1048576).toFixed(2)} MB`);
 }

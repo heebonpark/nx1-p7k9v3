@@ -11061,10 +11061,18 @@ function renderSeedmapTab() {
     }
 
     const effKind = S.seedCloseRange ? '3' : S.seedKind;
-    if (effKind && String(kind) !== effKind) continue;
-    else if (!effKind && S.seedStatus && String(st) !== S.seedStatus) continue;
-
-    if (effKind === '3') {
+    if (effKind === 'all') {
+      // Show both active permits/changes AND 60-day closures together on the same map!
+      if (kind === 3 && !matchSeedCloseRange(dClose, S.seedCloseRange)) continue;
+      if (kind !== 3 && S.seedDays) {
+        const maxD = Number(S.seedDays);
+        if (dPermit > maxD && seedDaysAgo(updtDt) > maxD) continue;
+      }
+    } else if (effKind && String(kind) !== effKind) {
+      continue;
+    } else if (!effKind && S.seedStatus && String(st) !== S.seedStatus) {
+      continue;
+    } else if (effKind === '3') {
       if (!matchSeedCloseRange(dClose, S.seedCloseRange)) continue;
     } else if (S.seedDays) {
       const maxD = Number(S.seedDays);
@@ -11112,7 +11120,7 @@ function renderSeedmapTab() {
 
   const actLabels = { unvisited: '미방문만', anyAct: '⭐ 활동기록 보유', visited: '✅ 방문완료', consult: '📞 상담중', star: '⭐ 관심업체' };
   const stLabels = { 1: '영업/정상', 2: '휴업', 3: '최근 폐업(공실)' };
-  const kindLabels = { 1: '🆕 순수신규만', 2: '🔄 변경·양수양도만', 3: '🚪 폐업공실(60일)' };
+  const kindLabels = { all: '🌐 인허가+폐업 동시표시', 1: '🔵 순수신규만', 2: '🔄 변경·양수양도만', 3: '🔴 폐업공실(60일)' };
   const activeTags = [];
   if (S.seedSd) activeTags.push(['sd', `📍 ${sidos.find((s) => s.sd === S.seedSd)?.n || S.seedSd}`]);
   if (S.seedSgg) activeTags.push(['sgg', `🏘️ ${S.seedSgg}`]);
@@ -11177,7 +11185,7 @@ function renderSeedmapTab() {
       </div>
 
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin-bottom:10px">
-        <div class="domain-box" style="padding:8px 10px"><div style="font-size:11px;color:var(--muted)">${S.seedKind === '3' ? `조회 폐업공실 (한달 ${fmt(cScopeMonth)} · 1~2달 ${fmt(cScope31_60)})` : `조회 인허가 (신규 ${fmt(pureNewCnt)} · 변경 ${fmt(changedCnt)})`}</div><b style="font-size:15px">${fmt(filtered.length)}건</b></div>
+        <div class="domain-box" style="padding:8px 10px"><div style="font-size:11px;color:var(--muted)">${S.seedKind === '3' ? `조회 폐업공실 (한달 ${fmt(cScopeMonth)} · 1~2달 ${fmt(cScope31_60)})` : (S.seedKind === 'all' ? `전체 동시 (🔵신규 ${fmt(pureNewCnt)} · 변경 ${fmt(changedCnt)} · 🔴폐업 ${fmt(closedFilteredCnt)})` : `조회 인허가 (🔵신규 ${fmt(pureNewCnt)} · 변경 ${fmt(changedCnt)})`)}</div><b style="font-size:15px">${fmt(filtered.length)}건</b></div>
         <div class="domain-box" style="padding:8px 10px;cursor:pointer" id="kpiSeedHotOrClosed" title="${S.seedKind === '3' ? '폐업 한달(0~30일) 필터' : '최근 폐업공실 60일 보기'}"><div style="font-size:11px;color:var(--muted)">${S.seedKind === '3' ? '🚪 폐업 0~14일 / 14~30일' : '🔥 7일내 초동선점 · 🚪 60일공실'}</div><b style="font-size:14.5px;color:#dc2626">${S.seedKind === '3' ? `${fmt(cScope0_14)} / ${fmt(cScope15_30)}건` : `${fmt(recent7Cnt)}건 · 공실 ${fmt(cScopeTotal)}`}</b></div>
         <div class="domain-box" style="padding:8px 10px"><div style="font-size:11px;color:var(--muted)">🏢 100평+ 대형사업장</div><b style="font-size:15px;color:#d97706">${fmt(large100Cnt)}건</b></div>
         <div class="domain-box" style="padding:8px 10px"><div style="font-size:11px;color:var(--muted)">✅ 내 현장 활동</div><b style="font-size:14px;color:#059669">방문 ${fmt(visitedCnt)} · 상담 ${fmt(consultCnt)} · 관심 ${fmt(starCnt)}</b></div>
@@ -11234,9 +11242,10 @@ function renderSeedmapTab() {
 
       <div class="nx-filter-bar">
         <input id="fSeedQ" class="input nx-q-inp" value="${esc(S.seedQ)}" placeholder="🔍 사업장명 · 업종 · 도로명/지번주소 · 시군구 · 전화번호 검색" />
-        <button id="btnSeedQNew" type="button" class="toggle-pill ${S.seedKind === '1' ? 'on-emerald' : ''}">🆕 순수신규</button>
+        <button id="btnSeedQAll" type="button" class="toggle-pill ${S.seedKind === 'all' ? 'on' : ''}" title="인허가(파랑 신)와 폐업(빨강 폐)을 지도 위에 동시 표시">🔵신+🔴폐</button>
+        <button id="btnSeedQNew" type="button" class="toggle-pill ${S.seedKind === '1' ? 'on' : ''}" style="${S.seedKind === '1' ? 'background:#2563eb;border-color:#2563eb;color:#fff' : ''}">🔵 순수신규</button>
         <button id="btnSeedQChg" type="button" class="toggle-pill ${S.seedKind === '2' ? 'on' : ''}">🔄 변경·양수</button>
-        <button id="btnSeedQClosed" type="button" class="toggle-pill ${S.seedKind === '3' ? 'on' : ''}" style="${S.seedKind === '3' ? 'background:#be123c;border-color:#be123c;color:#fff' : ''}">🚪 폐업공실 (${fmt(cScopeTotal)})</button>
+        <button id="btnSeedQClosed" type="button" class="toggle-pill ${S.seedKind === '3' ? 'on' : ''}" style="${S.seedKind === '3' ? 'background:#dc2626;border-color:#dc2626;color:#fff' : ''}">🔴 폐업공실 (${fmt(cScopeTotal)})</button>
         <button id="btnSeedQ7" type="button" class="toggle-pill ${S.seedKind !== '3' && S.seedDays === '7' ? 'on' : ''}">🔥 7일내</button>
         <button id="btnSeedQ100" type="button" class="toggle-pill ${(S.seedAreaRange === '100+' || S.seedMinPy === 100) ? 'on-emerald' : ''}">🏢 100평+</button>
         <button id="btnSeedQMed" type="button" class="toggle-pill ${S.seedGroup === '0' ? 'on' : ''}">🏥 의료·건강</button>
@@ -11309,9 +11318,10 @@ function renderSeedmapTab() {
               <label class="nx-opt-field">🧾 인허가·폐업 유형 (3단 분리)
                 <select id="fSeedKind" class="select">
                   <option value="" ${S.seedKind === '' ? 'selected' : ''}>영업 전체 (신규+변경)</option>
-                  <option value="1" ${S.seedKind === '1' ? 'selected' : ''}>🆕 순수 신규인허가만 (${fmt(sdData.stats?.pureNewCnt || 0)})</option>
+                  <option value="all" ${S.seedKind === 'all' ? 'selected' : ''}>🌐 전체 동시표시 (🔵인허가 + 🔴폐업)</option>
+                  <option value="1" ${S.seedKind === '1' ? 'selected' : ''}>🔵 순수 신규인허가만 (${fmt(sdData.stats?.pureNewCnt || 0)})</option>
                   <option value="2" ${S.seedKind === '2' ? 'selected' : ''}>🔄 변경·양수양도만 (${fmt(sdData.stats?.changedCnt || 0)})</option>
-                  <option value="3" ${S.seedKind === '3' ? 'selected' : ''}>🚪 폐업공실 전체 60일 (${fmt(sdData.stats?.closedCnt || 0)})</option>
+                  <option value="3" ${S.seedKind === '3' ? 'selected' : ''}>🔴 폐업공실 전체 60일 (${fmt(sdData.stats?.closedCnt || 0)})</option>
                 </select>
               </label>
               <label class="nx-opt-field">🚪 폐업 경과 기간 (한달·2달 구간)
@@ -11444,12 +11454,12 @@ function renderSeedmapTab() {
             <button id="btnSeedGpsPill" class="nx-map-gps-pill" type="button">📍 내 현위치</button>
           </div>
           <div class="marker-legend">
-            <span class="gis-label">범례:</span>
-            <span class="ml-item"><span class="ml-dot" style="background:#dc2626"></span>🔥 7일내 초동</span>
-            <span class="ml-item"><span class="ml-dot" style="background:#06b6d4"></span>🏥 의료·건강</span>
-            <span class="ml-item"><span class="ml-dot" style="background:#f59e0b"></span>🏢 100평+ 대형</span>
-            <span class="ml-item"><span class="ml-dot" style="background:#9333ea"></span>🚪 폐업공실</span>
-            <span class="ml-item"><span class="ml-dot" style="background:#10b981"></span>✅ 방문/동선</span>
+            <span class="gis-label">마커범례:</span>
+            <span class="ml-item"><span style="display:inline-flex;align-items:center;justify-content:center;width:17px;height:17px;border-radius:50%;background:#2563eb;color:#fff;font-size:10px;font-weight:900;border:1.5px solid #fff;box-shadow:0 1px 3px rgba(37,99,235,.4)">신</span>인허가 신규(파랑)</span>
+            <span class="ml-item"><span style="display:inline-flex;align-items:center;justify-content:center;width:17px;height:17px;border-radius:50%;background:#0284c7;color:#fff;font-size:10px;font-weight:900;border:1.5px solid #fff;box-shadow:0 1px 3px rgba(2,132,199,.35)">변</span>변경·양수</span>
+            <span class="ml-item"><span style="display:inline-flex;align-items:center;justify-content:center;width:17px;height:17px;border-radius:50%;background:#dc2626;color:#fff;font-size:10px;font-weight:900;border:1.5px solid #fff;box-shadow:0 1px 3px rgba(220,38,38,.4)">폐</span>폐업공실(빨강)</span>
+            <span class="ml-item"><span class="ml-dot" style="background:#2563eb;border:2.5px solid #f59e0b"></span>100평+ 대형</span>
+            <span class="ml-item"><span class="ml-dot" style="background:#2563eb;border:2.5px solid #10b981"></span>방문완료/동선</span>
             <span class="ml-item" style="margin-left:auto;color:var(--muted)">${S.seedViewportSync ? '🗺️ 지도 화면 내 실시간 연동 ON' : `지도 클릭 시 반경 ${S.seedRadius >= 1000 ? `${S.seedRadius / 1000}km` : `${S.seedRadius}m`} 진단`}</span>
           </div>
           <div id="seedCatchBox"></div>
@@ -11634,6 +11644,12 @@ function renderSeedmapTab() {
       S.seedKind = '3'; S.seedCloseRange = '0-30'; S.seedDays = '';
     }
     S.seedPage = 1; renderSeedmapTab();
+  });
+  $('btnSeedQAll')?.addEventListener('click', () => {
+    S.seedKind = S.seedKind === 'all' ? '' : 'all';
+    S.seedCloseRange = '';
+    S.seedPage = 1;
+    renderSeedmapTab();
   });
   $('btnSeedQNew')?.addEventListener('click', () => { S.seedKind = S.seedKind === '1' ? '' : '1'; S.seedCloseRange = ''; S.seedPage = 1; renderSeedmapTab(); });
   $('btnSeedQChg')?.addEventListener('click', () => { S.seedKind = S.seedKind === '2' ? '' : '2'; S.seedCloseRange = ''; S.seedPage = 1; renderSeedmapTab(); });
@@ -11933,10 +11949,12 @@ function renderSeedmapTab() {
         if (!g) {
           const [la, lo] = regionCentroidLatLon(rid);
           const reg = S.fusionByRid.get(rid);
-          g = { rid, name: reg?.fullName || x.r[11] || `지역#${rid}`, la, lo, cnt: 0, hot: 0, large: 0, top: [] };
+          g = { rid, name: reg?.fullName || x.r[11] || `지역#${rid}`, la, lo, cnt: 0, openC: 0, closedC: 0, hot: 0, large: 0, top: [] };
           byRid.set(rid, g);
         }
         g.cnt++;
+        if (x.r[3] === 3) g.closedC++;
+        else g.openC++;
         if (x.dPermit <= 7 && x.r[3] === 1) g.hot++;
         if (x.r[6] >= 100) g.large++;
         if (g.top.length < 6) g.top.push(x);
@@ -11944,28 +11962,46 @@ function renderSeedmapTab() {
       for (const g of byRid.values()) {
         bounds.push([g.la, g.lo]);
         const sz = g.cnt >= 200 ? 38 : g.cnt >= 60 ? 32 : g.cnt >= 15 ? 26 : 22;
-        const bg = g.hot >= 15 ? '#dc2626' : g.cnt >= 50 ? '#059669' : '#0284c7';
+        const mostlyClosed = g.closedC > g.openC;
+        const bg = mostlyClosed ? '#dc2626' : (g.hot >= 15 ? '#1d4ed8' : '#2563eb');
         const icon = L.divIcon({
           className: '',
           html: `<div class="nx-bid-pin ${g.large > 0 ? 'early-ring' : ''}" style="width:${sz}px;height:${sz}px;background:${bg}">${g.cnt}</div>`,
           iconSize: [sz, sz], iconAnchor: [sz / 2, sz / 2],
         });
         const mk = L.marker([g.la, g.lo], { icon });
-        mk.bindTooltip(`<b>${esc(g.name)}</b> · 신규 ${fmt(g.cnt)}건 · 🔥7일내 ${g.hot}건 · 🏢100평+ ${g.large}건`, { direction: 'top' });
+        mk.bindTooltip(`<b>${esc(g.name)}</b> · 🔵인허가 ${fmt(g.openC)}건 · 🔴폐업 ${fmt(g.closedC)}건 · 🏢100평+ ${g.large}건`, { direction: 'top' });
         mk.bindPopup(() => `
           <div style="min-width:240px;max-width:300px;font-size:12px;line-height:1.45">
             <div style="font-weight:800;font-size:13.5px;margin-bottom:4px">🌱 ${esc(g.name)} (${fmt(g.cnt)}건)</div>
-            <div style="font-size:11.5px;color:#475569;margin-bottom:6px">🔥 7일내 ${g.hot}건 · 🏢 100평+ ${g.large}건</div>
-            <div class="nx-pop-list">${g.top.map((x) => `<div class="nx-pop-row" style="cursor:pointer" onclick="window._nxOpenSeed(${x.i})"><span style="font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(x.r[1])}</span><b style="color:#059669;flex-shrink:0">${x.score}점</b></div>`).join('')}</div>
+            <div style="font-size:11.5px;color:#475569;margin-bottom:6px">🔵 인허가 ${fmt(g.openC)}건 · 🔴 폐업 ${fmt(g.closedC)}건 · 🏢 100평+ ${g.large}건</div>
+            <div class="nx-pop-list">${g.top.map((x) => {
+              const isC = x.r[3] === 3;
+              const tagHtml = isC
+                ? '<span style="display:inline-block;padding:0 4px;border-radius:4px;background:#dc2626;color:#fff;font-size:10px;font-weight:800;margin-right:4px">폐</span>'
+                : '<span style="display:inline-block;padding:0 4px;border-radius:4px;background:#2563eb;color:#fff;font-size:10px;font-weight:800;margin-right:4px">신</span>';
+              return `<div class="nx-pop-row" style="cursor:pointer" onclick="window._nxOpenSeed(${x.i})"><span style="font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${tagHtml}${esc(x.r[1])}</span><b style="color:${isC ? '#dc2626' : '#2563eb'};flex-shrink:0">${x.score}점</b></div>`;
+            }).join('')}</div>
           </div>`, { maxWidth: 320 });
         mk.on('click', (ev) => { S._justClickedSeedMk = true; L.DomEvent.stopPropagation(ev); });
         mk.addTo(S.seedLeafletLayer);
       }
     } else {
-      const cap = Math.min(filtered.length, 800);
+      // Interleave permits (blue '신'/'변') and closures (red '폐') when viewing both together
+      let pinList;
+      if (S.seedKind === 'all') {
+        const opens = [], closeds = [];
+        for (let k = 0; k < filtered.length && (opens.length < 300 || closeds.length < 300); k++) {
+          if (filtered[k].r[3] === 3) { if (closeds.length < 300) closeds.push(filtered[k]); }
+          else if (opens.length < 300) opens.push(filtered[k]);
+        }
+        pinList = [...opens, ...closeds];
+      } else {
+        pinList = filtered.slice(0, 600);
+      }
       const routeSet = new Set(S.seedRouteIds);
-      for (let k = 0; k < cap; k++) {
-        const x = filtered[k];
+      for (let k = 0; k < pinList.length; k++) {
+        const x = pinList[k];
         const [la, lo] = getCoord(x.r);
         bounds.push([la, lo]);
         const isVisited = x.act?.st === 'visited';
@@ -11973,17 +12009,28 @@ function renderSeedmapTab() {
         const isLarge = x.r[6] >= 100;
         const inRoute = routeSet.has(x.r[0]);
         const isClosed = x.r[3] === 3;
-        const fill = (isVisited || inRoute)
-          ? '#10b981'
-          : (isClosed ? seedCloseStageMeta(x.dClose).color : (isHot ? '#dc2626' : (SEED_GROUP_COLORS[x.gIdx] || '#059669')));
-        const mk = L.circleMarker([la, lo], {
-          radius: isLarge ? 8.5 : (isHot ? 7 : 5.5),
-          color: isLarge ? '#f59e0b' : '#ffffff',
-          fillColor: fill,
-          fillOpacity: 0.9,
-          weight: isLarge ? 2.6 : 1.5,
+        const isChange = !isClosed && x.kind === 2;
+
+        // Distinct color + in-marker character badge: Blue '신' (Permit New), Sky-Blue '변' (Transfer), Red '폐' (Closed)
+        const bg = isClosed ? '#dc2626' : (isChange ? '#0284c7' : (isHot ? '#1d4ed8' : '#2563eb'));
+        const glyph = isClosed ? '폐' : (isChange ? '변' : '신');
+        const sz = isLarge ? 23 : (isHot ? 20 : 18);
+        const borderCol = (isVisited || inRoute) ? '#10b981' : (isLarge ? '#f59e0b' : '#ffffff');
+        const borderW = (isLarge || isVisited || inRoute) ? 2.4 : 1.6;
+        const ringShadow = isClosed ? 'rgba(220,38,38,.38)' : 'rgba(37,99,235,.38)';
+        const checkHtml = isVisited
+          ? '<span style="position:absolute;top:-4px;right:-4px;width:11px;height:11px;border-radius:50%;background:#10b981;color:#fff;font-size:8px;display:flex;align-items:center;justify-content:center;border:1px solid #fff">✓</span>'
+          : '';
+
+        const icon = L.divIcon({
+          className: '',
+          html: `<div style="position:relative;width:${sz}px;height:${sz}px;border-radius:50%;background:${bg};color:#fff;border:${borderW}px solid ${borderCol};box-shadow:0 1.5px 4px ${ringShadow};display:flex;align-items:center;justify-content:center;font-weight:900;font-size:${isLarge ? 11 : 10}px;line-height:1;letter-spacing:-0.5px">${glyph}${checkHtml}</div>`,
+          iconSize: [sz, sz],
+          iconAnchor: [sz / 2, sz / 2],
         });
-        mk.bindTooltip(`<b>${esc(x.r[1])}</b> (${esc(x.cat[1])}) · ${x.score}점${x.r[6] > 0 ? ` · ${x.r[6]}평` : ''} · ${isClosed ? `폐업 ${esc(x.closeDt || '')} (D+${x.dClose})` : esc(x.r[4] || '')}`, { direction: 'top' });
+        const mk = L.marker([la, lo], { icon, zIndexOffset: isLarge ? 300 : (isClosed ? 150 : 100) });
+        const typeLbl = isClosed ? '🔴 폐업공실' : (isChange ? '🔄 변경·양수' : '🔵 인허가 신규');
+        mk.bindTooltip(`${typeLbl} · <b>${esc(x.r[1])}</b> (${esc(x.cat[1])}) · ${x.score}점${x.r[6] > 0 ? ` · ${x.r[6]}평` : ''} · ${isClosed ? `폐업 ${esc(x.closeDt || '')} (D+${x.dClose})` : esc(x.r[4] || '')}`, { direction: 'top' });
         mk.on('click', (ev) => { S._justClickedSeedMk = true; L.DomEvent.stopPropagation(ev); openSeedDrawer(x.i); });
         mk.addTo(S.seedLeafletLayer);
       }

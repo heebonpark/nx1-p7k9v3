@@ -148,7 +148,7 @@ const SALES_PACKAGES = {
     label: '🟢 STANDARD',
     priceMan: 29,
     sub: '입찰 실무형 (크몽 29만원)',
-    tabs: { overview: false, corp: false, bid: true, sbiz: false, realestate: false, hub: true },
+    tabs: { overview: false, corp: false, bid: true, sbiz: false, seedmap: false, realestate: false, hub: true },
     features: { bidDetail: true, bidSim: true, bidAwards: false, bidPartners: false, bidA4: false, bid1km: false },
     appLinks: { showSection: false, corp: false, bid: false, sbiz: false, re: false },
   },
@@ -156,23 +156,23 @@ const SALES_PACKAGES = {
     label: '🔵 DELUXE',
     priceMan: 59,
     sub: '입찰+기업 통합형 (크몽 59만원)',
-    tabs: { overview: true, corp: true, bid: true, sbiz: false, realestate: false, hub: true },
+    tabs: { overview: true, corp: true, bid: true, sbiz: false, seedmap: false, realestate: false, hub: true },
     features: { bidDetail: true, bidSim: true, bidAwards: true, bidPartners: true, bidA4: true, bid1km: false },
     appLinks: { showSection: false, corp: false, bid: false, sbiz: false, re: false },
   },
   premium: {
     label: '🟣 PREMIUM',
     priceMan: 119,
-    sub: '4대 도메인 전체 (크몽 119만원)',
-    tabs: { overview: true, corp: true, bid: true, sbiz: true, realestate: true, hub: true },
+    sub: '5대 도메인 전체 (크몽 119만원)',
+    tabs: { overview: true, corp: true, bid: true, sbiz: true, seedmap: true, realestate: true, hub: true },
     features: { bidDetail: true, bidSim: true, bidAwards: true, bidPartners: true, bidA4: true, bid1km: true },
     appLinks: { showSection: false, corp: false, bid: false, sbiz: false, re: false },
   },
   enterprise: {
     label: '👑 ENTERPRISE / 마스터',
     priceMan: 250,
-    sub: '화이트라벨 B2B · 개별앱 포함 (250만원+)',
-    tabs: { overview: true, corp: true, bid: true, sbiz: true, realestate: true, hub: true },
+    sub: '화이트라벨 B2B · 5대 도메인+개별앱 (250만원+)',
+    tabs: { overview: true, corp: true, bid: true, sbiz: true, seedmap: true, realestate: true, hub: true },
     features: { bidDetail: true, bidSim: true, bidAwards: true, bidPartners: true, bidA4: true, bid1km: true },
     appLinks: { showSection: true, corp: true, bid: true, sbiz: true, re: true },
   },
@@ -1371,6 +1371,9 @@ function renderLicenseLockWallIfNeeded() {
 
 function applyAdminConfig(rerender = false) {
   const cfg = S.admin || defaultAdminConfig();
+  if (cfg.tabs && cfg.tabs.seedmap === undefined) {
+    cfg.tabs.seedmap = !S.isBuyerMode || cfg.pkg === 'enterprise' || cfg.pkg === 'premium';
+  }
   const enabledTabs = Object.keys(cfg.tabs).filter((k) => cfg.tabs[k]);
   if (!enabledTabs.length) { cfg.tabs.bid = true; enabledTabs.push('bid'); }
 
@@ -1390,6 +1393,7 @@ function applyAdminConfig(rerender = false) {
     if (cfg.tabs.corp) parts.push(`법인 ${fmt(S.core.stats.corpCount)}`);
     if (cfg.tabs.sbiz) parts.push(`상가 ${fmt(S.core.stats.sbizCount)}`);
     if (cfg.tabs.bid) parts.push(`입찰 ${fmt(S.opps.length)}`);
+    if (cfg.tabs.seedmap) parts.push(`인허가 ${fmt(S.vault?.stats?.seedmapCount || 0)}`);
     if (cfg.tabs.realestate) parts.push(`청약 ${fmt(S.re.listings?.length || 0)}`);
     $('brandMeta').textContent = parts.join(' · ') || '맞춤형 B2B 영업 인텔리전스';
   }
@@ -1475,7 +1479,7 @@ function openBuyerAdminModal() {
   const cfg = S.admin;
   const bSt = loadBuyerState(S.tenantId);
   const enabledTabs = Object.keys(cfg.tabs).filter((k) => cfg.tabs[k]);
-  const tabLabels = { overview: '⚡ 통합 360°', corp: '🏢 기업분석', bid: '🎯 입찰·사전규격', sbiz: '🏪 상권지도', realestate: '🏠 청약·착공', hub: '🔌 API·CRM' };
+  const tabLabels = { overview: '⚡ 통합 360°', corp: '🏢 기업분석', bid: '🎯 입찰·사전규격', sbiz: '🏪 상권지도', seedmap: '🌱 신규인허가(씨드맵)', realestate: '🏠 청약·착공', hub: '🔌 API·CRM' };
 
   $('adminModalTitle').textContent = `🏢 ${cfg.brandTitle || '고객사'} · 구매자 자체 관리자`;
   $('adminModalSub').textContent = `${cfg.companyName || ''} (${S.tenantId}) · 사내 보안 비밀번호·공지·A4 결재 브랜딩 관리`;
@@ -1690,7 +1694,7 @@ function openBuyerAdminModal() {
 // ===== TURNKEY DELIVERY KIT POPUP (EXPERT TECHNIQUE #10) =====
 function openDeliveryKitModal(sale) {
   const pkgInfo = SALES_PACKAGES[sale.pkg] || SALES_PACKAGES.deluxe;
-  const tabNames = { overview: '통합 360°', corp: '기업분석(12만)', bid: '입찰·사전규격', sbiz: '상권지도(275만)', realestate: '청약·착공', hub: 'API·CRM' };
+  const tabNames = { overview: '통합 360°', corp: '기업분석(12만)', bid: '입찰·사전규격', sbiz: '상권지도(275만)', seedmap: '신규인허가(씨드맵)', realestate: '청약·착공', hub: 'API·CRM' };
   const activeTabs = Object.entries(sale.cfg?.tabs || {}).filter(([, v]) => v).map(([k]) => tabNames[k] || k).join(' · ');
   const kakaoTxt = `[${sale.brandTitle} ${sale.brandBadge || 'PRO'} 납품 완료 안내]\n• 고객사(시설): ${sale.companyName}${sale.contactName ? ` (${sale.contactName})` : ''}\n• 연락처/이메일: ${sale.phone || '-'} / ${sale.email || '-'}\n• 주소: ${sale.address || '-'}\n• 라이선스: ${sale.licId} (${pkgInfo.label})\n• 판매일자/경로: ${sale.saleDate || sale.issuedAt || '-'} (${sale.channel || '본사직판'})\n• 사용기간: ${sale.expiryDate || '영구 소장'}\n• 전용 접속 링크:\n${sale.signedUrl}\n\n🔐 최초 접속 및 관리자 설정 (2단계)\n1) 앱 잠금화면: 별도 보안 채널로 전달받은 [통합 볼트 비밀번호] 입력 (영문 소문자)\n2) 잠금 해제 후 우측 상단 [🏢 사내관리] → 초기 비밀번호 admin 입력 후 새 비밀번호로 변경\n• 담당 판매자: ${sale.sellerName || '본사 직판'}`;
 
@@ -2175,6 +2179,7 @@ function openAdminSalesModal(tabKey = null) {
       ['corp', '🏢 기업분석 (12만사)', 'DART공시+국민연금 추정매출'],
       ['bid', '🎯 입찰·사전규격·레이더', '나라장터·당일·건설사 1.2만'],
       ['sbiz', '🏪 상권지도 (275만)', '브이월드 GIS·지적도·반경'],
+      ['seedmap', '🌱 신규인허가 (씨드맵)', '전국 일일 신규개업·100평+·방문CRM'],
       ['realestate', '🏠 청약·착공·인허가', '신축분양·인허가·K-apt'],
       ['hub', '🔌 API진단 · CRM', '파이프라인·라이브 진단'],
     ];
@@ -3058,7 +3063,7 @@ export default {
       tabs: { ...SALES_PACKAGES.premium.tabs },
     };
     S.freeDraft = fd;
-    const tabLabelsShort = [['overview', '통합360°'], ['corp', '기업분석'], ['bid', '입찰'], ['sbiz', '상권지도'], ['realestate', '청약'], ['hub', '허브']];
+    const tabLabelsShort = [['overview', '통합360°'], ['corp', '기업분석'], ['bid', '입찰'], ['sbiz', '상권지도'], ['seedmap', '씨드맵'], ['realestate', '청약'], ['hub', '허브']];
 
     $('adminBody').innerHTML = `${tabBarHtml}
       <div class="nx-adm-kpi4">
@@ -3859,6 +3864,19 @@ const S = {
   sbizSplitView: true, sbizMapExpanded: false, sbizViewportSync: false, sbizInViewIdx: [],
   // RealEstate filters
   reSub: 'apt', reQ: '', reArea: '', myScore: 55, myBudgetEok: 8,
+  // SeedMap (제5 도메인: 🌱 전국 신규인허가 선점 지도 + 현장 방문 CRM)
+  seedLoaded: false, seedLoading: false, seedData: null,
+  seedView: 'map', // map | list
+  seedMapOptOpen: window.innerWidth > 820,
+  seedFilterOpen: window.innerWidth > 820,
+  seedMapMode: 'pins', // cluster | pins
+  seedMapBase: 'vbase',
+  seedWms: { cadastral: false, zoning: false, heat: false },
+  seedRadius: 2000,
+  seedRulerMode: false, seedRulerPts: [],
+  seedLeafletMap: null, seedLeafletLayer: null, seedLeafletTile: null, seedLeafletHybrid: null, seedLeafletWms: {}, seedLeafletHeat: null, seedLeafletCatch: null, seedLeafletRuler: null, seedLeafletGps: null,
+  seedQ: '', seedSd: '', seedSgg: '', seedGroup: '', seedCat: '', seedDays: '', seedStatus: '1', seedMinPy: 0, seedAct: '', seedSort: 'score', seedPage: 1,
+  seedActs: {}, // id -> { st: 'visited'|'consult'|'star', memo, navCnt, updatedAt }
   // Hub & Pipeline
   pipeline: [],
   pipeStageFilter: '',
@@ -4495,13 +4513,17 @@ async function unlockAndBoot(key) {
   $('cntCorp').textContent = `${(core.stats.corpCount / 10000).toFixed(1)}만`;
   $('cntBid').textContent = fmt(S.opps.length);
   $('cntSbiz').textContent = `${(core.stats.sbizCount / 10000).toFixed(0)}만`;
+  if ($('cntSeed')) {
+    const sc = S.vault?.stats?.seedmapCount || S.vault?.seedmap?.total || 0;
+    $('cntSeed').textContent = sc >= 10000 ? `${(sc / 10000).toFixed(1)}만` : (sc > 0 ? fmt(sc) : '씨드맵');
+  }
   $('cntRe').textContent = fmt((reObj.listings?.length || 0) + (reObj.starts?.length || 0) + (reObj.complexes?.length || 0));
-  $('brandMeta').textContent = `법인 ${fmt(core.stats.corpCount)} · 상가 ${fmt(core.stats.sbizCount)} · 입찰 ${fmt(S.opps.length)} · 청약 ${fmt(reObj.listings?.length || 0)}`;
+  $('brandMeta').textContent = `법인 ${fmt(core.stats.corpCount)} · 상가 ${fmt(core.stats.sbizCount)} · 입찰 ${fmt(S.opps.length)} · 인허가 ${fmt(S.vault?.stats?.seedmapCount || 0)}`;
 
-  // Apply URL deep link (?tab=bid|sbiz|corp|realestate|hub) or Buyer Admin configured startTab
+  // Apply URL deep link (?tab=bid|sbiz|seedmap|corp|realestate|hub) or Buyer Admin configured startTab
   const urlTab = new URLSearchParams(location.search).get('tab');
   const buyerStartTab = S.isBuyerMode ? loadBuyerState(S.tenantId).startTab : '';
-  const initTab = (urlTab && ['overview', 'corp', 'bid', 'sbiz', 'realestate', 'hub'].includes(urlTab))
+  const initTab = (urlTab && ['overview', 'corp', 'bid', 'sbiz', 'seedmap', 'realestate', 'hub'].includes(urlTab))
     ? urlTab
     : (buyerStartTab && S.admin?.tabs?.[buyerStartTab] ? buyerStartTab : '');
   if (initTab) {
@@ -4771,10 +4793,16 @@ function renderCurrentTab() {
     S.reLeafletMap = null;
     S.reLeafletLayer = null;
   }
+  if (S.tab !== 'seedmap' && S.seedLeafletMap) {
+    S.seedLeafletMap.remove();
+    S.seedLeafletMap = null;
+    S.seedLeafletLayer = null;
+  }
   if (S.tab === 'overview') renderOverview();
   else if (S.tab === 'corp') renderCorpTab();
   else if (S.tab === 'bid') renderBidTab();
   else if (S.tab === 'sbiz') renderSbizTab();
+  else if (S.tab === 'seedmap') renderSeedmapTab();
   else if (S.tab === 'realestate') renderRealEstateTab();
   else if (S.tab === 'hub') renderHubTab();
 }
@@ -10702,7 +10730,832 @@ function renderSbizListPanel(active) {
 }
 
 // =========================================================================
-// TAB 5: 🏠 부동산 · 청약 · 분양가 · 착공 PRO (홈레이더 엔진)
+// TAB 5: 🌱 신규인허가 씨드맵 PRO (전국 17개 시도 · 229개 시군구 초동선점 + 현장방문 CRM)
+// =========================================================================
+const SEED_ACT_KEY = 'nx1_seed_acts_v1';
+const SEED_GROUP_COLORS = ['#06b6d4', '#ef4444', '#8b5cf6', '#f59e0b', '#059669'];
+
+function loadSeedActs() {
+  try {
+    S.seedActs = JSON.parse(localStorage.getItem(tStorageKey(SEED_ACT_KEY)) || '{}') || {};
+  } catch { S.seedActs = {}; }
+}
+
+function saveSeedAct(id, patch) {
+  if (!id) return;
+  const cur = S.seedActs[id] || { st: '', memo: '', navCnt: 0, updatedAt: '' };
+  const next = { ...cur, ...patch, updatedAt: getTodayKstIso() };
+  if (!next.st && !next.memo && !next.navCnt) delete S.seedActs[id];
+  else S.seedActs[id] = next;
+  try { localStorage.setItem(tStorageKey(SEED_ACT_KEY), JSON.stringify(S.seedActs)); } catch {}
+}
+
+function seedDaysAgo(isoDate) {
+  if (!isoDate) return 9999;
+  const today = getTodayKstIso();
+  const a = Date.parse(`${isoDate}T00:00:00Z`);
+  const b = Date.parse(`${today}T00:00:00Z`);
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return 9999;
+  return Math.max(0, Math.round((b - a) / 86400000));
+}
+
+async function ensureSeedLoaded(onProgress) {
+  if (S.seedLoaded && S.seedData) return true;
+  if (S.seedLoading) return false;
+  S.seedLoading = true;
+  try {
+    onProgress?.(35, 'seedmap.enc 복호화 중 (전국 17개 시도 신규인허가)…');
+    const data = await fetchDecryptJson('seedmap');
+    onProgress?.(85, '229개 시군구 및 현장활동 기록 동기화 중…');
+    S.seedData = data;
+    loadSeedActs();
+    S.seedLoaded = true;
+    if ($('cntSeed') && data?.rows) {
+      const n = data.rows.length;
+      $('cntSeed').textContent = n >= 10000 ? `${(n / 10000).toFixed(1)}만` : fmt(n);
+    }
+    onProgress?.(100, '완료');
+    return true;
+  } finally {
+    S.seedLoading = false;
+  }
+}
+
+function renderSeedmapTab() {
+  if (!S.seedLoaded || !S.seedData) {
+    $('mainStage').innerHTML = `
+      <div class="card" style="max-width:560px;margin:24px auto;text-align:center;padding:28px">
+        <div style="font-size:38px;margin-bottom:8px">🌱</div>
+        <h2 style="margin:0 0 6px">전국 17개 시도 신규인허가 (씨드맵 PRO) 복호화</h2>
+        <p style="color:var(--muted);font-size:13px;margin:0 0 14px">행정안전부 LOCALDATA 30대 핵심 업종 신규개업·인허가·100평+ 대형사업장 데이터를 안전하게 로드합니다.</p>
+        <div class="progress-bar"><div id="seedProgFill" class="progress-fill" style="width:15%"></div></div>
+        <div id="seedProgMsg" style="font-size:12px;color:var(--muted)">준비 중…</div>
+      </div>
+    `;
+    ensureSeedLoaded((pct, msg) => {
+      const f = $('seedProgFill'), m = $('seedProgMsg');
+      if (f) f.style.width = `${pct}%`;
+      if (m) m.textContent = msg;
+    }).then(() => { if (S.tab === 'seedmap') renderSeedmapTab(); })
+      .catch((e) => {
+        $('mainStage').innerHTML = `<div class="card" style="max-width:560px;margin:24px auto;padding:24px;text-align:center"><h3>🌱 씨드맵 데이터 로드 실패</h3><p style="color:var(--muted);font-size:13px">${esc(e.message)}</p></div>`;
+      });
+    return;
+  }
+
+  const sdData = S.seedData;
+  const groups = sdData.groups || [];
+  const cats = sdData.cats || []; // [slug, label, gIdx, stratPts]
+  const rows = sdData.rows || []; // [id, nm, catIdx, st, permitDt, updtDt, areaPy, lat, lon, rid, sd, sgg, addr, tel, bizType, score]
+  const sidos = S.core?.sido || [];
+  const q = S.seedQ.trim().toLowerCase();
+
+  // Build cascading sigungu options for selected sido (229 standard sigungu — zero internal manager coupling)
+  const sggOpts = S.seedSd
+    ? (S.fusion?.regions || []).filter((r) => r.sd === S.seedSd).map((r) => r.name).sort((a, b) => a.localeCompare(b, 'ko'))
+    : [];
+  if (S.seedSgg && !sggOpts.includes(S.seedSgg)) S.seedSgg = '';
+
+  const filtered = [];
+  let recent7Cnt = 0, large100Cnt = 0, visitedCnt = 0, consultCnt = 0, starCnt = 0;
+
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    const [id, nm, catIdx, st, permitDt, updtDt, areaPy, lat, lon, rid, sd, sgg, addr, tel, bizType, score] = r;
+    const cat = cats[catIdx] || ['', '기타', 0, 8];
+    const gIdx = cat[2];
+    const act = S.seedActs[id] || null;
+    const dPermit = seedDaysAgo(permitDt);
+
+    if (S.seedSd && sd !== S.seedSd) continue;
+    if (S.seedSgg && sgg !== S.seedSgg) continue;
+    if (S.seedGroup !== '' && String(gIdx) !== S.seedGroup) continue;
+    if (S.seedCat !== '' && String(catIdx) !== S.seedCat) continue;
+    if (S.seedStatus && String(st) !== S.seedStatus) continue;
+    if (S.seedDays) {
+      const maxD = Number(S.seedDays);
+      if (dPermit > maxD && seedDaysAgo(updtDt) > maxD) continue;
+    }
+    if (S.seedMinPy > 0 && (areaPy || 0) < S.seedMinPy) continue;
+    if (S.seedAct === 'unvisited' && act?.st === 'visited') continue;
+    else if (S.seedAct === 'anyAct' && !act?.st) continue;
+    else if (S.seedAct && !['unvisited', 'anyAct'].includes(S.seedAct) && act?.st !== S.seedAct) continue;
+
+    if (q) {
+      const hay = `${nm} ${cat[1]} ${bizType} ${addr} ${sgg} ${tel}`.toLowerCase();
+      if (!hay.includes(q)) continue;
+    }
+
+    if (dPermit <= 7 && st === 1) recent7Cnt++;
+    if (areaPy >= 100) large100Cnt++;
+    if (act?.st === 'visited') visitedCnt++;
+    else if (act?.st === 'consult') consultCnt++;
+    else if (act?.st === 'star') starCnt++;
+
+    filtered.push({ i, r, cat, gIdx, act, dPermit });
+  }
+
+  if (S.seedSort === 'score') filtered.sort((a, b) => (b.r[15] - a.r[15]) || String(b.r[4]).localeCompare(String(a.r[4])));
+  else if (S.seedSort === 'date') filtered.sort((a, b) => String(b.r[4] || b.r[5]).localeCompare(String(a.r[4] || a.r[5])) || (b.r[15] - a.r[15]));
+  else if (S.seedSort === 'area') filtered.sort((a, b) => (b.r[6] - a.r[6]) || (b.r[15] - a.r[15]));
+
+  const perPage = 40;
+  const maxPage = Math.max(1, Math.ceil(filtered.length / perPage));
+  S.seedPage = Math.min(S.seedPage, maxPage);
+  const pageRows = filtered.slice((S.seedPage - 1) * perPage, S.seedPage * perPage);
+
+  const actLabels = { unvisited: '미방문만', anyAct: '⭐ 활동기록 보유', visited: '✅ 방문완료', consult: '📞 상담중', star: '⭐ 관심업체' };
+  const stLabels = { 1: '영업/정상', 2: '휴업', 3: '최근 폐업(공실)' };
+  const activeTags = [];
+  if (S.seedSd) activeTags.push(['sd', `📍 ${sidos.find((s) => s.sd === S.seedSd)?.n || S.seedSd}`]);
+  if (S.seedSgg) activeTags.push(['sgg', `🏘️ ${S.seedSgg}`]);
+  if (S.seedGroup !== '') activeTags.push(['grp', `🏷️ ${groups[Number(S.seedGroup)] || ''}`]);
+  if (S.seedCat !== '') activeTags.push(['cat', `🏪 ${cats[Number(S.seedCat)]?.[1] || ''}`]);
+  if (S.seedDays) activeTags.push(['days', `🔥 최근 ${S.seedDays}일`]);
+  if (S.seedStatus && S.seedStatus !== '1') activeTags.push(['st', stLabels[S.seedStatus] || S.seedStatus]);
+  if (S.seedMinPy > 0) activeTags.push(['py', `🏢 ${S.seedMinPy}평+`]);
+  if (S.seedAct) activeTags.push(['act', actLabels[S.seedAct] || S.seedAct]);
+  const seedFilterCnt = activeTags.length;
+
+  const actBadge = (a) => {
+    if (!a?.st) return '<span class="tag tag-gray">미방문</span>';
+    if (a.st === 'visited') return '<span class="tag tag-sbiz">✅ 방문</span>';
+    if (a.st === 'consult') return '<span class="tag tag-corp">📞 상담</span>';
+    if (a.st === 'star') return '<span class="tag tag-bid">⭐ 관심</span>';
+    return '<span class="tag tag-gray">미방문</span>';
+  };
+
+  $('mainStage').innerHTML = `
+    <div class="card">
+      <div class="card-head">
+        <div>
+          <h2 class="card-title">🌱 전국 신규인허가 씨드맵 PRO <span class="tag tag-seed">${fmt(filtered.length)}건</span></h2>
+          <p class="card-sub">행안부 LOCALDATA 전국 ${sdData.stats?.sidoCount || 17}개 시도 · 229개 시군구 30대 핵심업종 · 최근 ${sdData.windowDays || 30}일 자동갱신 (${esc(sdData.syncedAtKst || sdData.syncedAt || '')})</p>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <button id="btnSeedViewMap" class="btn btn-sm ${S.seedView === 'map' ? 'btn-primary' : ''}" type="button">🗺️ 선점 지도</button>
+          <button id="btnSeedViewList" class="btn btn-sm ${S.seedView === 'list' ? 'btn-primary' : ''}" type="button">📋 리스트만</button>
+          ${S.seedView === 'map' ? `<button id="btnSeedMapOptToggle" class="btn btn-sm ${S.seedMapOptOpen ? 'btn-primary' : ''}" type="button">🎛️ 지도옵션 ${S.seedMapOptOpen ? '▴' : '▾'}</button>` : ''}
+          <button id="btnSeedCsv" class="btn btn-emerald btn-sm" type="button">📥 CSV 추출</button>
+          <button id="btnSeedReset" class="btn btn-sm" type="button">초기화</button>
+        </div>
+      </div>
+
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin-bottom:10px">
+        <div class="domain-box" style="padding:8px 10px"><div style="font-size:11px;color:var(--muted)">조회 신규인허가</div><b style="font-size:15px">${fmt(filtered.length)}건</b></div>
+        <div class="domain-box" style="padding:8px 10px"><div style="font-size:11px;color:var(--muted)">🔥 7일내 초동선점</div><b style="font-size:15px;color:#dc2626">${fmt(recent7Cnt)}건</b></div>
+        <div class="domain-box" style="padding:8px 10px"><div style="font-size:11px;color:var(--muted)">🏢 100평+ 대형사업장</div><b style="font-size:15px;color:#d97706">${fmt(large100Cnt)}건</b></div>
+        <div class="domain-box" style="padding:8px 10px"><div style="font-size:11px;color:var(--muted)">✅ 내 현장 활동</div><b style="font-size:14px;color:#059669">방문 ${fmt(visitedCnt)} · 상담 ${fmt(consultCnt)} · 관심 ${fmt(starCnt)}</b></div>
+      </div>
+
+      <div class="nx-filter-bar">
+        <input id="fSeedQ" class="input nx-q-inp" value="${esc(S.seedQ)}" placeholder="🔍 사업장명 · 업종 · 도로명/지번주소 · 시군구 · 전화번호 검색" />
+        <button id="btnSeedQ7" type="button" class="toggle-pill ${S.seedDays === '7' ? 'on' : ''}">🔥 7일내 신규</button>
+        <button id="btnSeedQ100" type="button" class="toggle-pill ${S.seedMinPy === 100 ? 'on-emerald' : ''}">🏢 100평+</button>
+        <button id="btnSeedQMed" type="button" class="toggle-pill ${S.seedGroup === '0' ? 'on' : ''}">🏥 의료·건강</button>
+        <button id="btnSeedQAct" type="button" class="toggle-pill ${S.seedAct === 'anyAct' ? 'on-emerald' : ''}">⭐ 내 활동</button>
+        <button id="btnSeedFilterToggle" type="button" class="btn btn-sm ${S.seedFilterOpen ? 'btn-primary' : ''}">
+          🎛️ 상세조건${seedFilterCnt > 0 ? `<span class="nx-filter-badge">${seedFilterCnt}</span>` : ''} ${S.seedFilterOpen ? '▴' : '▾'}
+        </button>
+      </div>
+
+      ${activeTags.length ? `
+        <div class="nx-active-pills">
+          ${activeTags.map(([k, lb]) => `<button type="button" class="nx-active-pill" data-clear-sf="${k}">${esc(lb)} <span>✕</span></button>`).join('')}
+          <button type="button" class="toggle-pill" id="btnSeedResetPills" style="padding:2px 8px;font-size:11px">🔄 초기화</button>
+        </div>` : ''}
+
+      <div id="seedFilterPanelWrap" class="nx-filter-panel-wrap ${S.seedFilterOpen ? 'open' : ''}">
+        <div class="nx-sheet-scrim" id="seedFilterScrim"></div>
+        <div id="seedFilterPanel" class="gis-deck nx-collapsible-panel ${S.seedFilterOpen ? '' : 'collapsed'}" style="margin-bottom:10px">
+          <div class="nx-sheet-head">
+            <span>🎛️ 씨드맵 전국 시군구 · 업종 · 현장활동 조건</span>
+            <button type="button" class="icon-btn" id="btnSeedFilterClose" style="padding:3px 9px">✕</button>
+          </div>
+          <div class="nx-sheet-body">
+            <div class="nx-opt-grid-2">
+              <label class="nx-opt-field">📍 시도 (전국 17개)
+                <select id="fSeedSd" class="select">
+                  <option value="">전국 전체 시도</option>
+                  ${sidos.map((s) => `<option value="${s.sd}" ${S.seedSd === s.sd ? 'selected' : ''}>${esc(s.n)}${sdData.stats?.bySido?.[s.sd] ? ` (${fmt(sdData.stats.bySido[s.sd])})` : ''}</option>`).join('')}
+                </select>
+              </label>
+              <label class="nx-opt-field">🏘️ 시군구 (229개 표준)
+                <select id="fSeedSgg" class="select" ${!S.seedSd ? 'disabled' : ''}>
+                  <option value="">${S.seedSd ? '시도 전체 시군구' : '시도를 먼저 선택하세요'}</option>
+                  ${sggOpts.map((g) => `<option value="${esc(g)}" ${S.seedSgg === g ? 'selected' : ''}>${esc(g)}</option>`).join('')}
+                </select>
+              </label>
+              <label class="nx-opt-field">🏷️ 대분류 (5대 영역)
+                <select id="fSeedGroup" class="select">
+                  <option value="">전체 대분류</option>
+                  ${groups.map((g, gi) => `<option value="${gi}" ${S.seedGroup === String(gi) ? 'selected' : ''}>${esc(g)} (${fmt(sdData.stats?.byGroup?.[gi] || 0)})</option>`).join('')}
+                </select>
+              </label>
+              <label class="nx-opt-field">🏪 세부 업종 (30종)
+                <select id="fSeedCat" class="select">
+                  <option value="">전체 세부업종</option>
+                  ${cats.map((c, ci) => `<option value="${ci}" ${S.seedCat === String(ci) ? 'selected' : ''}>[${esc(groups[c[2]] || '')}] ${esc(c[1])}</option>`).join('')}
+                </select>
+              </label>
+              <label class="nx-opt-field">📅 인허가·변동 기간
+                <select id="fSeedDays" class="select">
+                  <option value="" ${S.seedDays === '' ? 'selected' : ''}>전체 (최근 ${sdData.windowDays || 30}일)</option>
+                  <option value="7" ${S.seedDays === '7' ? 'selected' : ''}>🔥 최근 7일 이내 (골든타임)</option>
+                  <option value="14" ${S.seedDays === '14' ? 'selected' : ''}>✨ 최근 14일 이내</option>
+                  <option value="30" ${S.seedDays === '30' ? 'selected' : ''}>최근 30일 이내</option>
+                </select>
+              </label>
+              <label class="nx-opt-field">📐 사업장 면적 (평)
+                <select id="fSeedMinPy" class="select">
+                  <option value="0" ${S.seedMinPy === 0 ? 'selected' : ''}>전체 면적</option>
+                  <option value="30" ${S.seedMinPy === 30 ? 'selected' : ''}>30평 이상 (100㎡+)</option>
+                  <option value="50" ${S.seedMinPy === 50 ? 'selected' : ''}>50평 이상 (165㎡+)</option>
+                  <option value="100" ${S.seedMinPy === 100 ? 'selected' : ''}>🏢 100평 이상 대형 (330㎡+)</option>
+                </select>
+              </label>
+              <label class="nx-opt-field">🟢 영업 상태
+                <select id="fSeedStatus" class="select">
+                  <option value="1" ${S.seedStatus === '1' ? 'selected' : ''}>영업/정상만 (신규개업)</option>
+                  <option value="3" ${S.seedStatus === '3' ? 'selected' : ''}>최근 폐업만 (공실·재입점 기회)</option>
+                  <option value="" ${S.seedStatus === '' ? 'selected' : ''}>전체 상태</option>
+                </select>
+              </label>
+              <label class="nx-opt-field">✅ 현장 활동 상태
+                <select id="fSeedAct" class="select">
+                  <option value="" ${S.seedAct === '' ? 'selected' : ''}>전체</option>
+                  <option value="unvisited" ${S.seedAct === 'unvisited' ? 'selected' : ''}>미방문만</option>
+                  <option value="visited" ${S.seedAct === 'visited' ? 'selected' : ''}>✅ 방문완료</option>
+                  <option value="consult" ${S.seedAct === 'consult' ? 'selected' : ''}>📞 상담중</option>
+                  <option value="star" ${S.seedAct === 'star' ? 'selected' : ''}>⭐ 관심업체</option>
+                  <option value="anyAct" ${S.seedAct === 'anyAct' ? 'selected' : ''}>⭐ 활동기록 보유 전체</option>
+                </select>
+              </label>
+              <label class="nx-opt-field">↕️ 정렬 기준
+                <select id="fSeedSort" class="select">
+                  <option value="score" ${S.seedSort === 'score' ? 'selected' : ''}>🎯 AI 선점점수 높은순</option>
+                  <option value="date" ${S.seedSort === 'date' ? 'selected' : ''}>📅 최신 인허가일순</option>
+                  <option value="area" ${S.seedSort === 'area' ? 'selected' : ''}>🏢 면적(평수) 큰순</option>
+                </select>
+              </label>
+            </div>
+          </div>
+          <div class="nx-sheet-foot">
+            <button type="button" class="btn btn-sm" id="btnSeedSheetReset" style="flex:1">🔄 초기화</button>
+            <button type="button" class="btn btn-primary btn-sm" id="btnSeedSheetApply" style="flex:2">✅ ${fmt(filtered.length)}건 결과 보기</button>
+          </div>
+        </div>
+      </div>
+
+      ${S.seedView === 'map' ? `
+        <div id="seedMapOptPanelWrap" class="nx-filter-panel-wrap ${S.seedMapOptOpen ? 'open' : ''}">
+          <div class="nx-sheet-scrim" id="seedMapOptScrim"></div>
+          <div id="seedMapOptDeck" class="gis-deck nx-collapsible-panel ${S.seedMapOptOpen ? '' : 'collapsed'}" style="margin-bottom:10px;padding:7px 11px">
+            <div class="nx-sheet-head">
+              <span>🎛️ 씨드맵 GIS 지도 · 전문가 옵션</span>
+              <button type="button" class="icon-btn" id="btnSeedMapOptClose" style="padding:3px 9px">✕</button>
+            </div>
+            <div class="nx-sheet-body">
+              <div class="gis-row">
+                <span class="gis-label">🗺️ 배경지도:</span>
+                ${[['vbase', '브이월드 기본'], ['vhyb', '🛰️ 위성+도로'], ['vmidnight', '🌙 다크'], ['osm', 'OSM']].map(([k, lb]) => `<button class="toggle-pill ${S.seedMapBase === k ? 'on' : ''}" data-sm-base="${k}" type="button">${lb}</button>`).join('')}
+                <button class="toggle-pill ${S.seedWms.heat ? 'on-emerald' : ''}" data-sm-wms="heat" type="button">🔥 신규밀집 히트맵</button>
+                <button class="toggle-pill ${S.seedWms.cadastral ? 'on-emerald' : ''}" data-sm-wms="cadastral" type="button">📐 연속지적도</button>
+                <button class="toggle-pill ${S.seedWms.zoning ? 'on-emerald' : ''}" data-sm-wms="zoning" type="button">🏙️ 용도지역</button>
+              </div>
+              <div class="gis-row">
+                <span class="gis-label">📊 표시·현장:</span>
+                <button class="toggle-pill ${S.seedMapMode === 'pins' ? 'on' : ''}" data-sm-mode="pins" type="button">📍 개별 인허가핀</button>
+                <button class="toggle-pill ${S.seedMapMode === 'cluster' ? 'on' : ''}" data-sm-mode="cluster" type="button">🔵 시군구 집계</button>
+                <span class="gis-label" style="margin-left:4px">🎯 반경:</span>
+                ${[500, 1000, 2000, 5000].map((r) => `<button class="toggle-pill ${S.seedRadius === r ? 'on' : ''}" data-sm-rad="${r}" type="button">${r >= 1000 ? `${r / 1000}km` : `${r}m`}</button>`).join('')}
+                <button class="toggle-pill ${S.seedRulerMode ? 'on' : ''}" id="btnSeedRuler" type="button">📐 거리·면적측정</button>
+                <button id="btnSeedMapFit" class="btn btn-sm" style="margin-left:auto" type="button">🎯 결과 맞춤</button>
+              </div>
+            </div>
+            <div class="nx-sheet-foot">
+              <button type="button" class="btn btn-primary btn-sm" id="btnSeedMapOptDone" style="flex:1">✅ 지도 옵션 적용</button>
+            </div>
+          </div>
+        </div>
+
+        <div style="margin-bottom:12px">
+          <div class="sbiz-map-wrap">
+            <div id="seedMap" class="nx-domain-map-box"></div>
+            <div class="sbiz-map-hud" aria-label="씨드맵 빠른 조작">
+              <button id="hudSeedGps" class="sbiz-hud-btn" type="button" title="현위치 주변 신규인허가 분석">📍</button>
+              <button id="hudSeedCenter" class="sbiz-hud-btn" type="button" title="현재 지도 중심 반경 인허가 분석">🎯</button>
+              <button id="hudSeedSat" class="sbiz-hud-btn ${S.seedMapBase === 'vhyb' ? 'on' : ''}" type="button" title="기본도 ↔ 위성+도로 전환">🛰️</button>
+            </div>
+            <button id="btnSeedGpsPill" class="nx-map-gps-pill" type="button">📍 내 현위치</button>
+          </div>
+          <div class="marker-legend">
+            <span class="gis-label">범례:</span>
+            <span class="ml-item"><span class="ml-dot" style="background:#dc2626"></span>🔥 7일내 초동선점</span>
+            <span class="ml-item"><span class="ml-dot" style="background:#06b6d4"></span>🏥 의료·건강</span>
+            <span class="ml-item"><span class="ml-dot" style="background:#f59e0b"></span>🏢 100평+ 대형(금테)</span>
+            <span class="ml-item"><span class="ml-dot" style="background:#10b981"></span>✅ 방문완료</span>
+            <span class="ml-item" style="margin-left:auto;color:var(--muted)">지도 클릭 시 반경 ${S.seedRadius >= 1000 ? `${S.seedRadius / 1000}km` : `${S.seedRadius}m`} 신규인허가 진단</span>
+          </div>
+          <div id="seedCatchBox"></div>
+        </div>
+      ` : ''}
+
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>AI점수</th><th>사업장명 · 업종</th><th>인허가일</th><th>면적</th><th>현장활동</th><th>소재지 (시군구)</th><th>빠른실행</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${pageRows.map((x) => {
+              const [id, nm, catIdx, st, permitDt, updtDt, areaPy, lat, lon, rid, sd, sgg, addr, tel, bizType, score] = x.r;
+              const isHot = x.dPermit <= 7 && st === 1;
+              const isLarge = areaPy >= 100;
+              const sCol = score >= 80 ? '#dc2626' : (score >= 65 ? '#059669' : '#4f46e5');
+              return `
+                <tr data-seed-idx="${x.i}">
+                  <td style="white-space:nowrap"><b style="color:${sCol};font-size:13px">${score}점</b>${isHot ? ' <span style="font-size:10px;padding:1px 4px;border-radius:4px;background:rgba(220,38,38,.12);color:#dc2626;font-weight:800">HOT</span>' : ''}</td>
+                  <td>
+                    <div style="font-weight:800">${esc(nm)}${isLarge ? ' <span style="font-size:10px;padding:1px 4px;border-radius:4px;background:rgba(217,119,6,.15);color:#b45309;font-weight:800">100평+</span>' : ''}${st === 3 ? ' <span class="tag tag-re" style="font-size:10px">폐업공실</span>' : ''}</div>
+                    <div style="font-size:11px;color:var(--muted)">${esc(x.cat[1])}${bizType && bizType !== x.cat[1] ? ` · ${esc(bizType)}` : ''}${tel ? ` · ${esc(tel)}` : ''}</div>
+                  </td>
+                  <td style="white-space:nowrap"><b>${esc(permitDt || '-')}</b><div style="font-size:10px;color:var(--muted)">${x.dPermit <= 60 ? `D+${x.dPermit}` : `수정 ${esc(updtDt || '')}`}</div></td>
+                  <td style="white-space:nowrap">${areaPy > 0 ? `<b style="color:${isLarge ? '#d97706' : 'inherit'}">${fmtDec(areaPy, 1)}평</b>` : '<span style="color:var(--muted)">-</span>'}</td>
+                  <td style="white-space:nowrap">${actBadge(x.act)}${x.act?.memo ? `<div style="font-size:10px;color:var(--muted);max-width:110px;overflow:hidden;text-overflow:ellipsis">${esc(x.act.memo)}</div>` : ''}</td>
+                  <td style="max-width:210px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--muted)" title="${esc(addr)}"><b style="color:var(--text)">${esc(sgg || '')}</b> ${esc(addr)}</td>
+                  <td style="white-space:nowrap">
+                    <button type="button" class="btn btn-sm" data-seed-visit="${esc(id)}" style="padding:3px 7px;font-size:11px" title="원클릭 방문완료 토글">${x.act?.st === 'visited' ? '✅' : '☑️'}</button>
+                    <button type="button" class="btn btn-sm" data-seed-nav="${x.i}" style="padding:3px 7px;font-size:11px" title="카카오맵 길찾기">🚗</button>
+                  </td>
+                </tr>`;
+            }).join('') || '<tr><td colspan="7" style="text-align:center;padding:24px;color:var(--muted)">조건에 맞는 신규인허가 사업장이 없습니다.</td></tr>'}
+          </tbody>
+        </table>
+      </div>
+
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-top:12px">
+        <span style="font-size:12px;color:var(--muted)">페이지 ${S.seedPage} / ${fmt(maxPage)} (총 ${fmt(filtered.length)}건)</span>
+        <div style="display:flex;gap:6px">
+          <button id="seedPrev" class="btn btn-sm" ${S.seedPage <= 1 ? 'disabled' : ''}>← 이전</button>
+          <button id="seedNext" class="btn btn-sm" ${S.seedPage >= maxPage ? 'disabled' : ''}>다음 →</button>
+        </div>
+      </div>
+    </div>
+  `;
+
+  // Filter & Panel wiring
+  let timer = null;
+  const resetSeedAll = () => {
+    S.seedQ = ''; S.seedSd = ''; S.seedSgg = ''; S.seedGroup = ''; S.seedCat = '';
+    S.seedDays = ''; S.seedStatus = '1'; S.seedMinPy = 0; S.seedAct = ''; S.seedPage = 1;
+    if (window.innerWidth <= 820) S.seedFilterOpen = false;
+    renderSeedmapTab();
+  };
+  const toggleSeedFilter = (force) => {
+    S.seedFilterOpen = typeof force === 'boolean' ? force : !S.seedFilterOpen;
+    $('seedFilterPanelWrap')?.classList.toggle('open', S.seedFilterOpen);
+    $('seedFilterPanel')?.classList.toggle('collapsed', !S.seedFilterOpen);
+    const b = $('btnSeedFilterToggle');
+    if (b) { b.classList.toggle('btn-primary', S.seedFilterOpen); b.innerHTML = b.innerHTML.replace(/[▴▾]/, S.seedFilterOpen ? '▴' : '▾'); }
+  };
+  $('btnSeedFilterToggle')?.addEventListener('click', () => toggleSeedFilter());
+  $('btnSeedFilterClose')?.addEventListener('click', () => toggleSeedFilter(false));
+  $('seedFilterScrim')?.addEventListener('click', () => toggleSeedFilter(false));
+  $('btnSeedSheetApply')?.addEventListener('click', () => toggleSeedFilter(false));
+  $('btnSeedSheetReset')?.addEventListener('click', resetSeedAll);
+  $('btnSeedResetPills')?.addEventListener('click', resetSeedAll);
+  $('btnSeedReset')?.addEventListener('click', resetSeedAll);
+
+  $('btnSeedQ7')?.addEventListener('click', () => { S.seedDays = S.seedDays === '7' ? '' : '7'; S.seedPage = 1; renderSeedmapTab(); });
+  $('btnSeedQ100')?.addEventListener('click', () => { S.seedMinPy = S.seedMinPy === 100 ? 0 : 100; S.seedPage = 1; renderSeedmapTab(); });
+  $('btnSeedQMed')?.addEventListener('click', () => { S.seedGroup = S.seedGroup === '0' ? '' : '0'; S.seedPage = 1; renderSeedmapTab(); });
+  $('btnSeedQAct')?.addEventListener('click', () => { S.seedAct = S.seedAct === 'anyAct' ? '' : 'anyAct'; S.seedPage = 1; renderSeedmapTab(); });
+
+  $('mainStage').querySelectorAll('[data-clear-sf]').forEach((b) => {
+    b.addEventListener('click', () => {
+      const k = b.dataset.clearSf;
+      if (k === 'sd') { S.seedSd = ''; S.seedSgg = ''; }
+      else if (k === 'sgg') S.seedSgg = '';
+      else if (k === 'grp') S.seedGroup = '';
+      else if (k === 'cat') S.seedCat = '';
+      else if (k === 'days') S.seedDays = '';
+      else if (k === 'st') S.seedStatus = '1';
+      else if (k === 'py') S.seedMinPy = 0;
+      else if (k === 'act') S.seedAct = '';
+      S.seedPage = 1;
+      renderSeedmapTab();
+    });
+  });
+
+  $('fSeedQ')?.addEventListener('input', (e) => { clearTimeout(timer); timer = setTimeout(() => { S.seedQ = e.target.value; S.seedPage = 1; renderSeedmapTab(); }, 220); });
+  $('fSeedSd')?.addEventListener('change', (e) => { S.seedSd = e.target.value; S.seedSgg = ''; S.seedPage = 1; renderSeedmapTab(); });
+  $('fSeedSgg')?.addEventListener('change', (e) => { S.seedSgg = e.target.value; S.seedPage = 1; renderSeedmapTab(); });
+  $('fSeedGroup')?.addEventListener('change', (e) => { S.seedGroup = e.target.value; S.seedCat = ''; S.seedPage = 1; renderSeedmapTab(); });
+  $('fSeedCat')?.addEventListener('change', (e) => { S.seedCat = e.target.value; S.seedPage = 1; renderSeedmapTab(); });
+  $('fSeedDays')?.addEventListener('change', (e) => { S.seedDays = e.target.value; S.seedPage = 1; renderSeedmapTab(); });
+  $('fSeedMinPy')?.addEventListener('change', (e) => { S.seedMinPy = Number(e.target.value) || 0; S.seedPage = 1; renderSeedmapTab(); });
+  $('fSeedStatus')?.addEventListener('change', (e) => { S.seedStatus = e.target.value; S.seedPage = 1; renderSeedmapTab(); });
+  $('fSeedAct')?.addEventListener('change', (e) => { S.seedAct = e.target.value; S.seedPage = 1; renderSeedmapTab(); });
+  $('fSeedSort')?.addEventListener('change', (e) => { S.seedSort = e.target.value; S.seedPage = 1; renderSeedmapTab(); });
+
+  $('btnSeedCsv')?.addEventListener('click', () => {
+    downloadCsv(
+      `씨드맵_전국신규인허가_${getTodayKstIso()}.csv`,
+      ['AI점수', '사업장명', '대분류', '세부업종', '업태', '영업상태', '인허가일', '최종수정일', '면적(평)', '시군구', '주소', '전화번호', '현장활동', '방문메모', '길찾기횟수'],
+      filtered.slice(0, 5000).map((x) => [
+        x.r[15], x.r[1], groups[x.gIdx] || '', x.cat[1], x.r[14], stLabels[x.r[3]] || '', x.r[4], x.r[5], x.r[6] || '',
+        x.r[11], x.r[12], x.r[13], actLabels[x.act?.st] || '미방문', x.act?.memo || '', x.act?.navCnt || 0,
+      ])
+    );
+    toast(`📥 씨드맵 전국 신규인허가 ${fmt(Math.min(filtered.length, 5000))}건 CSV 추출 완료`);
+  });
+
+  $('seedPrev')?.addEventListener('click', () => { if (S.seedPage > 1) { S.seedPage--; renderSeedmapTab(); } });
+  $('seedNext')?.addEventListener('click', () => { if (S.seedPage < maxPage) { S.seedPage++; renderSeedmapTab(); } });
+
+  $('mainStage').querySelectorAll('tr[data-seed-idx]').forEach((tr) => {
+    tr.addEventListener('click', (e) => {
+      if (e.target.closest('button')) return;
+      openSeedDrawer(Number(tr.dataset.seedIdx));
+    });
+  });
+  $('mainStage').querySelectorAll('[data-seed-visit]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const id = btn.dataset.seedVisit;
+      const cur = S.seedActs[id]?.st === 'visited';
+      saveSeedAct(id, { st: cur ? '' : 'visited' });
+      toast(cur ? '방문완료를 해제했습니다.' : '✅ 현장 방문완료로 기록했습니다.');
+      renderSeedmapTab();
+    });
+  });
+  $('mainStage').querySelectorAll('[data-seed-nav]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const idx = Number(btn.dataset.seedNav);
+      const r = rows[idx];
+      if (!r) return;
+      saveSeedAct(r[0], { navCnt: (S.seedActs[r[0]]?.navCnt || 0) + 1 });
+      const la = r[7], lo = r[8];
+      const url = (la && lo)
+        ? `https://map.kakao.com/link/to/${encodeURIComponent(r[1])},${la},${lo}`
+        : `https://map.kakao.com/link/search/${encodeURIComponent(`${r[1]} ${r[12]}`)}`;
+      window.open(url, '_blank', 'noopener');
+    });
+  });
+
+  // View & Map Option Toggles
+  $('btnSeedViewMap')?.addEventListener('click', () => { S.seedView = 'map'; renderSeedmapTab(); });
+  $('btnSeedViewList')?.addEventListener('click', () => { S.seedView = 'list'; renderSeedmapTab(); });
+  const toggleSeedMapOpt = (force) => {
+    S.seedMapOptOpen = typeof force === 'boolean' ? force : !S.seedMapOptOpen;
+    $('seedMapOptPanelWrap')?.classList.toggle('open', S.seedMapOptOpen);
+    $('seedMapOptDeck')?.classList.toggle('collapsed', !S.seedMapOptOpen);
+    const b = $('btnSeedMapOptToggle');
+    if (b) { b.classList.toggle('btn-primary', S.seedMapOptOpen); b.textContent = `🎛️ 지도옵션 ${S.seedMapOptOpen ? '▴' : '▾'}`; }
+  };
+  $('btnSeedMapOptToggle')?.addEventListener('click', () => toggleSeedMapOpt());
+  $('btnSeedMapOptClose')?.addEventListener('click', () => toggleSeedMapOpt(false));
+  $('seedMapOptScrim')?.addEventListener('click', () => toggleSeedMapOpt(false));
+  $('btnSeedMapOptDone')?.addEventListener('click', () => toggleSeedMapOpt(false));
+
+  if (S.seedView !== 'map' || typeof L === 'undefined') return;
+
+  // --- Pro GIS Map for SeedMap (Nationwide 229 Sigungu + Individual Permit Pins) ---
+  if (S.seedLeafletMap) { try { S.seedLeafletMap.remove(); } catch {} S.seedLeafletMap = null; }
+  const mapEl = $('seedMap');
+  if (!mapEl) return;
+  const smKeys = { tile: 'seedLeafletTile', hyb: 'seedLeafletHybrid', wms: 'seedLeafletWms', ruler: 'seedLeafletRuler', rulerPts: 'seedRulerPts' };
+  S.seedLeafletMap = L.map(mapEl, { zoomControl: true, preferCanvas: true }).setView([36.5, 127.8], 7);
+  applyDomainBaseMap(S.seedLeafletMap, smKeys, S.seedMapBase);
+  applyDomainWms(S.seedLeafletMap, smKeys, S.seedWms);
+  S.seedLeafletLayer = L.layerGroup().addTo(S.seedLeafletMap);
+  S.seedLeafletCatch = L.layerGroup().addTo(S.seedLeafletMap);
+  S.seedLeafletRuler = L.layerGroup().addTo(S.seedLeafletMap);
+  S.seedLeafletGps = L.layerGroup().addTo(S.seedLeafletMap);
+
+  window._nxOpenSeed = (idx) => openSeedDrawer(idx);
+  window._nxVisitSeed = (id) => {
+    const cur = S.seedActs[id]?.st === 'visited';
+    saveSeedAct(id, { st: cur ? '' : 'visited' });
+    toast(cur ? '방문완료 해제' : '✅ 지도에서 즉시 방문완료 처리!');
+    renderSeedmapTab();
+  };
+
+  const getCoord = (r) => {
+    if (r[7] && r[8]) return [r[7], r[8]];
+    return scatterFromRid(r[9] >= 0 ? r[9] : 0, r[0], 0.012);
+  };
+
+  const renderSeedHeat = () => {
+    if (S.seedLeafletHeat) { S.seedLeafletMap.removeLayer(S.seedLeafletHeat); S.seedLeafletHeat = null; }
+    if (!S.seedWms.heat || !filtered.length) return;
+    S.seedLeafletHeat = L.layerGroup().addTo(S.seedLeafletMap);
+    const cell = new Map();
+    for (let k = 0; k < Math.min(filtered.length, 3000); k++) {
+      const [la, lo] = getCoord(filtered[k].r);
+      const gk = `${Math.round(la * 25)}_${Math.round(lo * 25)}`;
+      const c = cell.get(gk) || { la: 0, lo: 0, cnt: 0 };
+      c.la += la; c.lo += lo; c.cnt++;
+      cell.set(gk, c);
+    }
+    const maxC = Math.max(1, ...[...cell.values()].map((c) => c.cnt));
+    for (const c of cell.values()) {
+      const ratio = c.cnt / maxC;
+      L.circle([c.la / c.cnt, c.lo / c.cnt], {
+        radius: 900 + ratio * 2800,
+        stroke: false,
+        fillColor: ratio > 0.65 ? '#dc2626' : ratio > 0.35 ? '#f59e0b' : '#10b981',
+        fillOpacity: 0.16 + ratio * 0.28,
+        interactive: false,
+      }).addTo(S.seedLeafletHeat);
+    }
+  };
+
+  const drawSeedMarkers = (fit = true) => {
+    S.seedLeafletLayer.clearLayers();
+    renderSeedHeat();
+    const bounds = [];
+    if (S.seedMapMode === 'cluster') {
+      const byRid = new Map();
+      for (const x of filtered) {
+        const rid = x.r[9] >= 0 ? x.r[9] : 0;
+        let g = byRid.get(rid);
+        if (!g) {
+          const [la, lo] = regionCentroidLatLon(rid);
+          const reg = S.fusionByRid.get(rid);
+          g = { rid, name: reg?.fullName || x.r[11] || `지역#${rid}`, la, lo, cnt: 0, hot: 0, large: 0, top: [] };
+          byRid.set(rid, g);
+        }
+        g.cnt++;
+        if (x.dPermit <= 7 && x.r[3] === 1) g.hot++;
+        if (x.r[6] >= 100) g.large++;
+        if (g.top.length < 6) g.top.push(x);
+      }
+      for (const g of byRid.values()) {
+        bounds.push([g.la, g.lo]);
+        const sz = g.cnt >= 200 ? 38 : g.cnt >= 60 ? 32 : g.cnt >= 15 ? 26 : 22;
+        const bg = g.hot >= 15 ? '#dc2626' : g.cnt >= 50 ? '#059669' : '#0284c7';
+        const icon = L.divIcon({
+          className: '',
+          html: `<div class="nx-bid-pin ${g.large > 0 ? 'early-ring' : ''}" style="width:${sz}px;height:${sz}px;background:${bg}">${g.cnt}</div>`,
+          iconSize: [sz, sz], iconAnchor: [sz / 2, sz / 2],
+        });
+        const mk = L.marker([g.la, g.lo], { icon });
+        mk.bindTooltip(`<b>${esc(g.name)}</b> · 신규 ${fmt(g.cnt)}건 · 🔥7일내 ${g.hot}건 · 🏢100평+ ${g.large}건`, { direction: 'top' });
+        mk.bindPopup(() => `
+          <div style="min-width:240px;max-width:300px;font-size:12px;line-height:1.45">
+            <div style="font-weight:800;font-size:13.5px;margin-bottom:4px">🌱 ${esc(g.name)} (${fmt(g.cnt)}건)</div>
+            <div style="font-size:11.5px;color:#475569;margin-bottom:6px">🔥 7일내 ${g.hot}건 · 🏢 100평+ ${g.large}건</div>
+            <div class="nx-pop-list">${g.top.map((x) => `<div class="nx-pop-row" style="cursor:pointer" onclick="window._nxOpenSeed(${x.i})"><span style="font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(x.r[1])}</span><b style="color:#059669;flex-shrink:0">${x.r[15]}점</b></div>`).join('')}</div>
+          </div>`, { maxWidth: 320 });
+        mk.on('click', (ev) => { S._justClickedSeedMk = true; L.DomEvent.stopPropagation(ev); });
+        mk.addTo(S.seedLeafletLayer);
+      }
+    } else {
+      const cap = Math.min(filtered.length, 800);
+      for (let k = 0; k < cap; k++) {
+        const x = filtered[k];
+        const [la, lo] = getCoord(x.r);
+        bounds.push([la, lo]);
+        const isVisited = x.act?.st === 'visited';
+        const isHot = x.dPermit <= 7 && x.r[3] === 1;
+        const isLarge = x.r[6] >= 100;
+        const fill = isVisited ? '#10b981' : (isHot ? '#dc2626' : (SEED_GROUP_COLORS[x.gIdx] || '#059669'));
+        const mk = L.circleMarker([la, lo], {
+          radius: isLarge ? 8.5 : (isHot ? 7 : 5.5),
+          color: isLarge ? '#f59e0b' : '#ffffff',
+          fillColor: fill,
+          fillOpacity: 0.9,
+          weight: isLarge ? 2.6 : 1.5,
+        });
+        mk.bindTooltip(`<b>${esc(x.r[1])}</b> (${esc(x.cat[1])}) · ${x.r[15]}점${x.r[6] > 0 ? ` · ${x.r[6]}평` : ''} · ${esc(x.r[4] || '')}`, { direction: 'top' });
+        mk.on('click', (ev) => { S._justClickedSeedMk = true; L.DomEvent.stopPropagation(ev); openSeedDrawer(x.i); });
+        mk.addTo(S.seedLeafletLayer);
+      }
+    }
+    if (fit && bounds.length) S.seedLeafletMap.fitBounds(bounds, { maxZoom: 13, padding: [24, 24] });
+  };
+
+  const runSeedCatchment = async (lat, lon, label = '선택 지점') => {
+    const rad = S.seedRadius;
+    S.seedLeafletCatch.clearLayers();
+    L.circle([lat, lon], { radius: rad, color: '#10b981', fillColor: '#10b981', fillOpacity: 0.13, weight: 2, dashArray: '5 4' }).addTo(S.seedLeafletCatch);
+    L.marker([lat, lon], {
+      zIndexOffset: 2500,
+      icon: L.divIcon({ className: '', html: '<div style="width:16px;height:16px;border-radius:50%;background:#10b981;border:3px solid #fff;box-shadow:0 0 0 4px rgba(16,185,129,.3)"></div>', iconSize: [16, 16], iconAnchor: [8, 8] }),
+    }).addTo(S.seedLeafletCatch);
+
+    const hits = [];
+    for (const x of filtered) {
+      const [la, lo] = getCoord(x.r);
+      const d = haversineM(lat, lon, la, lo);
+      if (d <= rad) hits.push({ ...x, distM: Math.round(d) });
+    }
+    hits.sort((a, b) => (b.r[15] - a.r[15]) || (a.distM - b.distM));
+    const hotH = hits.filter((x) => x.dPermit <= 7 && x.r[3] === 1).length;
+    const largeH = hits.filter((x) => x.r[6] >= 100).length;
+    const top5 = hits.slice(0, 5);
+
+    const box = $('seedCatchBox');
+    if (box) {
+      box.innerHTML = `
+        <div class="catch-panel">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+            <div><b style="font-size:13.5px">🎯 ${esc(label)} 반경 ${rad >= 1000 ? `${rad / 1000}km` : `${rad}m`} 신규인허가 진단</b></div>
+            <div style="display:flex;gap:5px">
+              <a class="btn btn-sm" href="https://map.kakao.com/link/roadview/${lat},${lon}" target="_blank" rel="noopener">🧭 로드뷰</a>
+              <button type="button" class="btn btn-sm" id="btnSeedCatchClose">✕</button>
+            </div>
+          </div>
+          <div class="catch-grid">
+            <div class="catch-kpi"><span>반경 내 신규인허가</span><b>${fmt(hits.length)}건</b></div>
+            <div class="catch-kpi"><span>🔥 7일내 초동선점</span><b style="color:#dc2626">${fmt(hotH)}건</b></div>
+            <div class="catch-kpi"><span>🏢 100평+ 대형</span><b style="color:#d97706">${fmt(largeH)}건</b></div>
+            <div class="catch-kpi"><span>평균 AI 점수</span><b style="color:#059669">${hits.length ? Math.round(hits.reduce((a, b) => a + b.r[15], 0) / hits.length) : 0}점</b></div>
+          </div>
+          ${top5.length ? `<div style="margin-top:8px;font-size:11.5px"><b>선점 우선 TOP 5:</b> ${top5.map((x) => `<button type="button" class="toggle-pill" data-sc-open="${x.i}" style="margin:2px">${esc(x.r[1])} (${x.r[15]}점 · ${x.distM}m)</button>`).join('')}</div>` : '<div style="margin-top:6px;font-size:11.5px;color:var(--muted)">반경 내 신규인허가가 없습니다. 반경을 넓혀보세요.</div>'}
+        </div>`;
+      $('btnSeedCatchClose')?.addEventListener('click', () => { S.seedLeafletCatch.clearLayers(); box.innerHTML = ''; });
+      box.querySelectorAll('[data-sc-open]').forEach((el) => el.addEventListener('click', () => openSeedDrawer(Number(el.dataset.scOpen))));
+    }
+  };
+
+  S.seedLeafletMap.on('click', (e) => {
+    if (S._justClickedSeedMk) { S._justClickedSeedMk = false; return; }
+    if (S.seedRulerMode) {
+      S.seedRulerPts.push([e.latlng.lat, e.latlng.lng]);
+      renderDomainRuler(S.seedLeafletMap, smKeys);
+      return;
+    }
+    runSeedCatchment(e.latlng.lat, e.latlng.lng, '선택 지점');
+  });
+
+  drawSeedMarkers(true);
+
+  const locateSeedGps = () => {
+    if (!navigator.geolocation) { toast('이 브라우저는 위치 정보(GPS)를 지원하지 않습니다.'); return; }
+    toast('📍 내 현위치 주변 신규인허가를 탐색 중…');
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const { latitude: la, longitude: lo, accuracy } = pos.coords;
+        S.seedLeafletGps.clearLayers();
+        if (accuracy && accuracy < 3000) L.circle([la, lo], { radius: accuracy, color: '#2563eb', fillColor: '#3b82f6', fillOpacity: 0.12, weight: 1, interactive: false }).addTo(S.seedLeafletGps);
+        L.marker([la, lo], { zIndexOffset: 3000, icon: L.divIcon({ className: '', html: '<div class="gps-pulse-dot"></div>', iconSize: [18, 18], iconAnchor: [9, 9] }) }).addTo(S.seedLeafletGps);
+        S.seedLeafletMap.setView([la, lo], 14);
+        runSeedCatchment(la, lo, '📍 내 현위치');
+      },
+      () => toast('위치 권한이 차단되었거나 확인할 수 없습니다.'),
+      { enableHighAccuracy: true, timeout: 10000 }
+    );
+  };
+
+  $('hudSeedGps')?.addEventListener('click', locateSeedGps);
+  $('btnSeedGpsPill')?.addEventListener('click', locateSeedGps);
+  $('hudSeedCenter')?.addEventListener('click', () => { const c = S.seedLeafletMap.getCenter(); runSeedCatchment(c.lat, c.lng, '지도 중심'); });
+  $('hudSeedSat')?.addEventListener('click', () => {
+    S.seedMapBase = S.seedMapBase === 'vhyb' ? 'vbase' : 'vhyb';
+    applyDomainBaseMap(S.seedLeafletMap, smKeys, S.seedMapBase);
+    $('hudSeedSat')?.classList.toggle('on', S.seedMapBase === 'vhyb');
+  });
+  $('btnSeedMapFit')?.addEventListener('click', () => drawSeedMarkers(true));
+  $('btnSeedRuler')?.addEventListener('click', () => {
+    S.seedRulerMode = !S.seedRulerMode;
+    S.seedRulerPts = [];
+    S.seedLeafletRuler.clearLayers();
+    $('btnSeedRuler')?.classList.toggle('on', S.seedRulerMode);
+    toast(S.seedRulerMode ? '📐 지도를 클릭해 거리·면적(㎡/평)을 측정하세요.' : '거리·면적 측정을 종료했습니다.');
+  });
+  $('mainStage').querySelectorAll('[data-sm-base]').forEach((b) => b.addEventListener('click', () => {
+    S.seedMapBase = b.dataset.smBase;
+    applyDomainBaseMap(S.seedLeafletMap, smKeys, S.seedMapBase);
+    $('mainStage').querySelectorAll('[data-sm-base]').forEach((x) => x.classList.toggle('on', x.dataset.smBase === S.seedMapBase));
+  }));
+  $('mainStage').querySelectorAll('[data-sm-wms]').forEach((b) => b.addEventListener('click', () => {
+    const k = b.dataset.smWms;
+    S.seedWms[k] = !S.seedWms[k];
+    b.classList.toggle('on-emerald', S.seedWms[k]);
+    if (k === 'heat') renderSeedHeat();
+    else applyDomainWms(S.seedLeafletMap, smKeys, S.seedWms);
+  }));
+  $('mainStage').querySelectorAll('[data-sm-mode]').forEach((b) => b.addEventListener('click', () => {
+    S.seedMapMode = b.dataset.smMode;
+    $('mainStage').querySelectorAll('[data-sm-mode]').forEach((x) => x.classList.toggle('on', x.dataset.smMode === S.seedMapMode));
+    drawSeedMarkers(false);
+  }));
+  $('mainStage').querySelectorAll('[data-sm-rad]').forEach((b) => b.addEventListener('click', () => {
+    S.seedRadius = Number(b.dataset.smRad);
+    $('mainStage').querySelectorAll('[data-sm-rad]').forEach((x) => x.classList.toggle('on', Number(x.dataset.smRad) === S.seedRadius));
+  }));
+}
+
+function openSeedDrawer(idx) {
+  const sdData = S.seedData;
+  const r = sdData?.rows?.[idx];
+  if (!r) return;
+  const [id, nm, catIdx, st, permitDt, updtDt, areaPy, lat, lon, rid, sd, sgg, addr, tel, bizType, score] = r;
+  const cat = sdData.cats?.[catIdx] || ['', '기타', 0, 8];
+  const grp = sdData.groups?.[cat[2]] || '';
+  const reg = S.fusionByRid.get(rid);
+  const act = S.seedActs[id] || { st: '', memo: '', navCnt: 0, updatedAt: '' };
+  const dPermit = seedDaysAgo(permitDt);
+  const p = BIZ_PERSONAS[S.opts.bizPersona] || BIZ_PERSONAS.security;
+  const areaM2 = areaPy > 0 ? Math.round(areaPy * 3.3058) : 0;
+  const kakaoUrl = (lat && lon)
+    ? `https://map.kakao.com/link/to/${encodeURIComponent(nm)},${lat},${lon}`
+    : `https://map.kakao.com/link/search/${encodeURIComponent(`${nm} ${addr}`)}`;
+  const naverUrl = `https://map.naver.com/p/search/${encodeURIComponent(`${nm} ${sgg || ''}`)}`;
+
+  openDrawer({
+    title: nm,
+    sub: `${grp} · ${cat[1]}${bizType && bizType !== cat[1] ? ` (${bizType})` : ''} · ${reg?.fullName || sgg || ''}`,
+    body: `
+      <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px">
+        <span class="tag ${score >= 80 ? 'tag-re' : 'tag-seed'}">🎯 AI 선점 ${score}점</span>
+        ${dPermit <= 7 && st === 1 ? `<span class="tag tag-re">🔥 7일내 초동선점 (D+${dPermit})</span>` : (dPermit <= 30 ? `<span class="tag tag-corp">✨ 신규개업 (D+${dPermit})</span>` : '')}
+        ${areaPy >= 100 ? `<span class="tag tag-bid">🏢 100평+ 대형 (${fmtDec(areaPy, 1)}평)</span>` : ''}
+        <span class="tag ${st === 1 ? 'tag-sbiz' : 'tag-re'}">${st === 1 ? '영업/정상' : (st === 2 ? '휴업' : '최근 폐업(공실)')}</span>
+      </div>
+
+      <div class="domain-box" style="margin-bottom:12px">
+        <div class="domain-stat-row"><span>인허가일자 / 최종갱신</span><b>${esc(permitDt || '-')} <span style="color:var(--muted);font-weight:500">(갱신 ${esc(updtDt || '-')})</span></b></div>
+        <div class="domain-stat-row"><span>사업장 면적</span><b>${areaPy > 0 ? `${fmtDec(areaPy, 1)}평 (${fmt(areaM2)}㎡)` : '미수록'}</b></div>
+        <div class="domain-stat-row"><span>소재지 (표준 시군구)</span><b style="text-align:right;max-width:70%">${esc(addr)}</b></div>
+        <div class="domain-stat-row"><span>전화번호</span><b>${tel ? `<a href="tel:${esc(tel)}">${esc(tel)}</a>` : '-'}</b></div>
+      </div>
+
+      <div class="comm-panel" style="margin-bottom:12px">
+        <div class="comm-head" style="margin-bottom:6px"><span style="font-weight:800;font-size:12.5px">💼 초동 영업 공략 포인트 (${esc(p.short)})</span><span class="tag tag-seed">길찾기 ${act.navCnt || 0}회</span></div>
+        <div style="font-size:12px;line-height:1.55">
+          • ${dPermit <= 14 ? `<b>인허가 직후(D+${dPermit}) 골든타임</b> — 인테리어·개업 준비 단계에서 ${p.hook} 선제안 시 성약률 최고 구간.` : `최근 변동/인허가 사업장 — 현장 방문 시 기존 계약·설비 교체 수요 점검 권장.`}<br/>
+          ${areaPy >= 100 ? `• <b>${fmtDec(areaPy, 1)}평 대형 사업장</b> — 다채널 장비·장기 유지관리 고단가 패키지 타깃.<br/>` : ''}
+          ${cat[2] === 0 ? '• <b>의료·건강 전략업종</b> — 결제 안정성 우수·다점포 확장성 높음.' : ''}
+        </div>
+      </div>
+
+      <div class="domain-box" style="border-color:rgba(16,185,129,.4);background:rgba(16,185,129,.04)">
+        <div style="font-weight:800;font-size:12.5px;margin-bottom:8px">📝 현장 활동 상태 · 방문결과 기록</div>
+        <div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:8px" id="seedActBtns">
+          ${[['', '미방문'], ['visited', '✅ 방문완료'], ['consult', '📞 상담중'], ['star', '⭐ 관심업체']].map(([k, lb]) => `
+            <button type="button" class="toggle-pill ${act.st === k ? 'on-emerald' : ''}" data-set-sact="${k}">${lb}</button>
+          `).join('')}
+        </div>
+        <textarea id="seedMemoInput" class="input" rows="3" style="width:100%;font-size:12px;padding:8px" placeholder="현장 방문결과, 담당자 연락처, 견적·재방문 예정일 등을 입력하세요">${esc(act.memo || '')}</textarea>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px">
+          <span style="font-size:11px;color:var(--muted)">${act.updatedAt ? `최근 저장: ${esc(act.updatedAt)}` : '기기 로컬 스토리지에 안전 저장됩니다.'}</span>
+          <button id="btnSeedSaveMemo" type="button" class="btn btn-emerald btn-sm">💾 활동·메모 저장</button>
+        </div>
+      </div>
+
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:12px">
+        <a id="dwSeedKakao" class="btn btn-sm" href="${kakaoUrl}" target="_blank" rel="noopener">🚗 카카오맵 길찾기</a>
+        <a id="dwSeedNaver" class="btn btn-sm" href="${naverUrl}" target="_blank" rel="noopener">🟢 네이버지도</a>
+        ${lat && lon ? `<a class="btn btn-sm" href="https://map.kakao.com/link/roadview/${lat},${lon}" target="_blank" rel="noopener">🧭 로드뷰</a>` : ''}
+      </div>
+    `,
+    foot: `
+      <button id="dwSeedPipe" class="btn btn-primary btn-sm">💼 파이프라인 담기</button>
+      ${reg ? `<button id="dwSeedSbiz" class="btn btn-emerald btn-sm">🏪 주변 상권지도</button>` : ''}
+      ${reg ? `<button id="dwSeed360" class="btn btn-sm">⚡ ${esc(reg.name)} 360°</button>` : ''}
+    `,
+    onMount: () => {
+      let selSt = act.st || '';
+      $('seedActBtns')?.querySelectorAll('[data-set-sact]').forEach((b) => {
+        b.addEventListener('click', () => {
+          selSt = b.dataset.setSact;
+          $('seedActBtns').querySelectorAll('[data-set-sact]').forEach((x) => x.classList.toggle('on-emerald', x.dataset.setSact === selSt));
+        });
+      });
+      $('btnSeedSaveMemo')?.addEventListener('click', () => {
+        const memo = ($('seedMemoInput')?.value || '').trim();
+        saveSeedAct(id, { st: selSt, memo });
+        toast('💾 씨드맵 현장 활동·방문결과를 저장했습니다.');
+        if (S.tab === 'seedmap') renderSeedmapTab();
+      });
+      $('dwSeedKakao')?.addEventListener('click', () => saveSeedAct(id, { navCnt: (S.seedActs[id]?.navCnt || 0) + 1 }));
+      $('dwSeedNaver')?.addEventListener('click', () => saveSeedAct(id, { navCnt: (S.seedActs[id]?.navCnt || 0) + 1 }));
+      $('dwSeedPipe')?.addEventListener('click', () => addToPipeline({
+        id: `seed:${id}`, domain: 'seed', title: nm,
+        sub: `${cat[1]} · 인허가 ${permitDt || '-'}${areaPy > 0 ? ` · ${fmtDec(areaPy, 1)}평` : ''}`,
+        region: reg?.fullName || addr,
+        valueMan: areaPy >= 100 ? p.storeDealMan * 2 : p.storeDealMan,
+      }));
+      $('dwSeed360')?.addEventListener('click', () => { closeDrawer(); S.selectedRid = reg.rid; switchTab('overview'); });
+      $('dwSeedSbiz')?.addEventListener('click', () => {
+        closeDrawer();
+        if (reg?.sidoSlug) S.sbizActiveSlug = reg.sidoSlug;
+        S.sbizSgg = reg?.name || '';
+        switchTab('sbiz');
+        if (lat && lon) setTimeout(() => S.leafletMap?.setView([lat, lon], 17), 300);
+      });
+    },
+  });
+}
+
+// =========================================================================
+// TAB 6: 🏠 부동산 · 청약 · 분양가 · 착공 PRO (홈레이더 엔진)
 // =========================================================================
 function renderRealEstateTab() {
   const listings = S.re.listings || [];
@@ -11444,7 +12297,7 @@ function renderHubTab() {
           <tbody>
             ${pipeFiltered.map((p) => `
               <tr>
-                <td><span class="tag tag-${p.domain}">${({ corp: '🏢 기업', bid: '🎯 입찰', sbiz: '🏪 상권', re: '🏠 부동산' })[p.domain] || p.domain}</span></td>
+                <td><span class="tag tag-${p.domain}">${({ corp: '🏢 기업', bid: '🎯 입찰', sbiz: '🏪 상권', seed: '🌱 인허가', re: '🏠 부동산' })[p.domain] || p.domain}</span></td>
                 <td><b>${esc(p.title)}</b><div style="font-size:11px;color:var(--muted)">${esc(p.sub)}</div></td>
                 <td>${esc(p.region || '-')}</td>
                 <td>
@@ -11639,6 +12492,11 @@ async function runFull10ApiDiag() {
       url: `https://apis.data.go.kr/1160100/service/GetFinaStatInfoService_V2/getSummFinaStat_V2?serviceKey=${dataGoEnc}&pageNo=1&numOfRows=1&resultType=json&bizYear=2025`,
       parse: (j) => `2025 결산공시 ${fmt(j?.response?.body?.totalCount || 0)}건`,
     },
+    {
+      name: '12. 행안부 LOCALDATA 신규인허가',
+      url: `https://apis.data.go.kr/1741000/hospitals/info?serviceKey=${dataGoEnc}&pageNo=1&numOfRows=1&type=json`,
+      parse: (j) => `병원 인허가 ${fmt(j?.response?.body?.totalCount || 0)}건 실시간`,
+    },
   ];
 
   S.diagResults = await Promise.all(checks.map(async (c) => {
@@ -11680,6 +12538,13 @@ function wireOmniSearch() {
     const regions = allow.overview ? S.fusion.regions.filter((r) => r.fullName.toLowerCase().includes(q)).slice(0, 4) : [];
     const opps = allow.bid ? S.opps.filter((o) => `${o.title} ${o.org} ${o.region}`.toLowerCase().includes(q)).slice(0, 4) : [];
     const reItems = allow.realestate ? (S.re.listings || []).filter((l) => `${l.name} ${l.addr} ${l.builder}`.toLowerCase().includes(q)).slice(0, 4) : [];
+    const seedHits = [];
+    if (allow.seedmap !== false && S.seedLoaded && S.seedData?.rows) {
+      for (let i = 0; i < S.seedData.rows.length && seedHits.length < 4; i++) {
+        const sr = S.seedData.rows[i];
+        if (`${sr[1]} ${sr[11]} ${sr[12]} ${sr[14]}`.toLowerCase().includes(q)) seedHits.push({ idx: i, r: sr, cat: S.seedData.cats?.[sr[2]]?.[1] || '' });
+      }
+    }
 
     // Search loaded Sbiz stores (parsed cleanly via \x1f) — only if sbiz tab is licensed
     const sbizHits = [];
@@ -11711,7 +12576,7 @@ function wireOmniSearch() {
       }
     }
 
-    if (!regions.length && !opps.length && !reItems.length && !corps.length && !sbizHits.length) {
+    if (!regions.length && !opps.length && !reItems.length && !corps.length && !sbizHits.length && !seedHits.length) {
       drop.innerHTML = `<div style="padding:14px;text-align:center;color:var(--muted);font-size:12.5px">'${esc(rawQ)}'에 대한 통합 검색 결과가 없습니다.</div>`;
       drop.classList.remove('hidden');
       return;
@@ -11720,6 +12585,8 @@ function wireOmniSearch() {
     drop.innerHTML = `
       ${regions.length ? `<div class="omni-group-title"><span>⚡ 360° 시군구 통합분석</span><span>${regions.length}</span></div>
         ${regions.map((r) => `<div class="omni-item" data-omni-rid="${r.rid}"><div class="omni-item-main"><div class="omni-item-title">${esc(r.fullName)}</div><div class="omni-item-sub">법인 ${fmt(r.corp.cnt)} · 상가 ${fmt(r.sbiz.cnt)} · 통합 ${r.scores.total}점</div></div><span class="tag tag-corp">360°</span></div>`).join('')}` : ''}
+      ${seedHits.length ? `<div class="omni-group-title"><span>🌱 신규인허가 씨드맵</span><span>${seedHits.length}</span></div>
+        ${seedHits.map((s) => `<div class="omni-item" data-omni-seed="${s.idx}"><div class="omni-item-main"><div class="omni-item-title">${esc(s.r[1])}</div><div class="omni-item-sub">${esc(s.cat)} · 인허가 ${esc(s.r[4] || '-')} · ${esc(s.r[12])}</div></div><span class="tag tag-seed">${s.r[15]}점</span></div>`).join('')}` : ''}
       ${corps.length ? `<div class="omni-group-title"><span>🏢 기업분석</span><span>${S.corpLoaded ? '12만 전체' : '대표기업'}</span></div>
         ${corps.map((c) => `<div class="omni-item" data-omni-corp="${c.idx}" data-omni-q="${esc(c.name)}"><div class="omni-item-main"><div class="omni-item-title">${esc(c.name)}</div><div class="omni-item-sub">${esc(c.sub || '')}</div></div><span class="tag tag-corp">기업</span></div>`).join('')}` : ''}
       ${sbizHits.length ? `<div class="omni-group-title"><span>🏪 소상공인 상가</span><span>${sbizHits.length}</span></div>
@@ -11756,6 +12623,9 @@ function wireOmniSearch() {
     }));
     drop.querySelectorAll('[data-omni-re]').forEach((el) => el.addEventListener('click', () => {
       drop.classList.add('hidden'); S.reQ = el.dataset.omniRe; S.reSub = 'apt'; switchTab('realestate');
+    }));
+    drop.querySelectorAll('[data-omni-seed]').forEach((el) => el.addEventListener('click', () => {
+      drop.classList.add('hidden'); openSeedDrawer(Number(el.dataset.omniSeed));
     }));
   }
 

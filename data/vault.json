@@ -5,8 +5,8 @@
   "salt": "x4jBjVy8SBfiu8zQuZdUTw==",
   "checkIv": "XVhP5LQa0MOnavi5",
   "checkCt": "RWZnUoe0sgVa2WZijk0TRNITNiOcXmHiL8Mt+638VUWd627I",
-  "builtAt": "2026-11-27-v43",
-  "totalBytes": 161874090,
+  "builtAt": "2026-11-29-v44",
+  "totalBytes": 162320498,
   "stats": {
     "corpCount": 120028,
     "sbizCount": 2753778,
@@ -16,7 +16,8 @@
     "reListingCount": 180,
     "reStartCount": 102,
     "reComplexCount": 120,
-    "regionCount": 229
+    "regionCount": 229,
+    "seedmapCount": 7924
   },
   "coreFiles": [
     "core",
@@ -31,7 +32,8 @@
     "corp_c1",
     "corp_c2",
     "corp_enrich",
-    "corp_status"
+    "corp_status",
+    "seedmap"
   ],
   "sidos": [
     {
@@ -192,5 +194,14 @@
       "2024": 5585,
       "2025": 13860
     }
+  },
+  "seedmap": {
+    "syncedAt": "2026-11-29",
+    "syncedAtKst": "2026-11-29 10:23 KST",
+    "windowDays": 30,
+    "total": 7924,
+    "recent7": 3359,
+    "large100": 318,
+    "sidoCount": 16
   }
 }

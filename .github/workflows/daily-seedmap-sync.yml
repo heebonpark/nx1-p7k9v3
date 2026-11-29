@@ -1,0 +1,62 @@
+name: Daily SeedMap Nationwide Sync (07:00 KST)
+
+on:
+  schedule:
+    # 22:00 UTC = 07:00 KST (Mon-Fri KST -> Sun-Thu UTC)
+    - cron: '0 22 * * 0-4'
+  workflow_dispatch:
+    inputs:
+      days:
+        description: '수집 기간 (일, 기본 30일)'
+        required: false
+        default: '30'
+
+permissions:
+  contents: write
+
+jobs:
+  sync-seedmap:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            scripts/sync-seedmap.mjs
+            data/vault.json
+            data/fusion.enc
+            data/core.enc
+            data/seedmap.enc
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Collect & Encrypt Nationwide SeedMap (17 Sidos / 229 Sigungu)
+        env:
+          VAULT_PASSWORD: ${{ secrets.VAULT_PASSWORD }}
+          PUBLIC_DATA_API_KEY: ${{ secrets.PUBLIC_DATA_API_KEY }}
+          SEEDMAP_DAYS: ${{ github.event.inputs.days || '30' }}
+        run: |
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            node scripts/sync-seedmap.mjs --days "$SEEDMAP_DAYS" --skip-holiday
+          else
+            node scripts/sync-seedmap.mjs --days "$SEEDMAP_DAYS"
+          fi
+
+      - name: Commit & Push Updated Encrypted SeedMap
+        run: |
+          git config --local user.name "github-actions[bot]"
+          git config --local user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/seedmap.enc data/vault.json
+          if [ -n "$(git status --porcelain)" ]; then
+            TODAY_KST=$(TZ=Asia/Seoul date +'%Y-%m-%d')
+            git commit -m "chore(seedmap): 매일 07시 전국 17개 시도 신규인허가 자동갱신 (${TODAY_KST})"
+            git push
+          else
+            echo "변경사항 없음 — 커밋 생략"
+          fi

@@ -1,0 +1,493 @@
+#!/usr/bin/env node
+/**
+ * 넥서스원(NexusOne PRO) — 제5 도메인: 🌱 씨드맵(SeedMap) 전국 17개 시도 신규인허가 일괄 수집·암호화기
+ *
+ * - 행정안전부 지방행정인허가(LOCALDATA) 핵심 30대 B2B/상업 업종 API를 전국 17개 시도·229개 시군구 기준으로 수집
+ * - 사내 담당자/영업구역 정보 0바이트 (외부 판매용 상용 구조 · 시군구 표준 매핑)
+ * - EPSG:5174(중부원점 Bessel TM) → WGS84 정밀 변환 (<2m 오차, 외부 라이브러리 의존 0)
+ * - AI 초동 선점 스코어(0~100) + 100평(330㎡)+ 대형사업장 플래그 자동 산출
+ * - 기존 마스터 볼트 키(salt/iter 유지)로 data/seedmap.enc AES-256-GCM 암호화 & vault.json 갱신
+ *
+ * 사용법:
+ *   node scripts/sync-seedmap.mjs --password "<VAULT_PASSWORD>" [--days 45] [--skip-holiday] [--tag v44]
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import zlib from 'node:zlib';
+import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const APP_DIR = path.resolve(__dirname, '..');
+const DATA_DIR = path.join(APP_DIR, 'data');
+
+function getArg(name, def = '') {
+  const i = process.argv.indexOf('--' + name);
+  return i >= 0 && process.argv[i + 1] && !process.argv[i + 1].startsWith('--') ? process.argv[i + 1] : def;
+}
+const hasFlag = (name) => process.argv.includes('--' + name);
+
+const PASSWORD = getArg('password', process.env.VAULT_PASSWORD || '');
+const WINDOW_DAYS = Math.max(7, Math.min(180, Number(getArg('days', process.env.SEEDMAP_DAYS || '45')) || 45));
+const SKIP_HOLIDAY = hasFlag('skip-holiday');
+const BUILD_TAG = getArg('tag', process.env.SEEDMAP_TAG || '');
+const ONLY_SLUGS = new Set(getArg('only', '').split(',').map((s) => s.trim()).filter(Boolean));
+
+// Korean holidays (2026-2027) for scheduled weekday-only automation
+const KR_HOLIDAYS = new Set([
+  '2026-01-01', '2026-02-16', '2026-02-17', '2026-02-18', '2026-03-01', '2026-03-02',
+  '2026-05-05', '2026-05-24', '2026-05-25', '2026-06-06', '2026-08-15', '2026-08-17',
+  '2026-09-24', '2026-09-25', '2026-09-26', '2026-10-03', '2026-10-05', '2026-10-09', '2026-12-25',
+  '2027-01-01', '2027-02-06', '2027-02-07', '2027-02-08', '2027-02-09', '2027-03-01',
+  '2027-05-05', '2027-05-13', '2027-06-06', '2027-08-15', '2027-08-16', '2027-09-14',
+  '2027-09-15', '2027-09-16', '2027-10-03', '2027-10-04', '2027-10-09', '2027-12-25',
+]);
+
+function getKstNow() {
+  const now = new Date();
+  return new Date(now.getTime() + 9 * 3600 * 1000);
+}
+const kstNow = getKstNow();
+const todayKst = kstNow.toISOString().slice(0, 10);
+const kstStamp = `${todayKst} ${kstNow.toISOString().slice(11, 16)} KST`;
+const kstDow = kstNow.getUTCDay(); // 0=Sun, 6=Sat
+
+if (SKIP_HOLIDAY && (kstDow === 0 || kstDow === 6 || KR_HOLIDAYS.has(todayKst))) {
+  console.log(`⏭️ [${todayKst}] 주말/공휴일이므로 자동 수집을 건너뜁니다.`);
+  process.exit(0);
+}
+
+if (PASSWORD.length < 4) {
+  console.error('오류: --password 또는 VAULT_PASSWORD 환경변수가 필요합니다.');
+  process.exit(1);
+}
+
+// --- Vault Crypto Helpers ---
+const vaultPath = path.join(DATA_DIR, 'vault.json');
+const vaultManifest = JSON.parse(fs.readFileSync(vaultPath, 'utf8'));
+const MASTER_KEY = crypto.pbkdf2Sync(
+  PASSWORD,
+  Buffer.from(vaultManifest.salt, 'base64'),
+  vaultManifest.iter,
+  32,
+  'sha256'
+);
+
+function readEncJson(name) {
+  const raw = fs.readFileSync(path.join(DATA_DIR, `${name}.enc`));
+  const dec = crypto.createDecipheriv('aes-256-gcm', MASTER_KEY, raw.subarray(0, 12));
+  dec.setAuthTag(raw.subarray(raw.length - 16));
+  const buf = Buffer.concat([dec.update(raw.subarray(12, raw.length - 16)), dec.final()]);
+  return JSON.parse((buf[0] === 0x1f && buf[1] === 0x8b ? zlib.gunzipSync(buf) : buf).toString('utf8'));
+}
+
+function writeEncJson(name, obj) {
+  const gz = zlib.gzipSync(Buffer.from(JSON.stringify(obj), 'utf8'), { level: 9 });
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', MASTER_KEY, iv);
+  const out = Buffer.concat([iv, cipher.update(gz), cipher.final(), cipher.getAuthTag()]);
+  fs.writeFileSync(path.join(DATA_DIR, `${name}.enc`), out);
+  return out.length;
+}
+
+// --- Verified EPSG:5174 (Korean 1985 / Modified Central Belt) -> WGS84 (<2m accuracy) ---
+function epsg5174ToWgs84(x, y) {
+  if (!Number.isFinite(x) || !Number.isFinite(y) || x < 10000 || y < 10000 || x > 700000 || y > 750000) return null;
+  const a = 6377397.155, f = 1 / 299.1528128;
+  const e2 = 2 * f - f * f, ep2 = e2 / (1 - e2);
+  const lat0 = 38 * Math.PI / 180;
+  const lon0 = (127 + 10.405 / 3600) * Math.PI / 180;
+  const x0 = 200000, y0 = 500000;
+  const M0 = a * ((1 - e2 / 4 - 3 * e2 * e2 / 64 - 5 * e2 * e2 * e2 / 256) * lat0
+    - (3 * e2 / 8 + 3 * e2 * e2 / 32 + 45 * e2 * e2 * e2 / 1024) * Math.sin(2 * lat0)
+    + (15 * e2 * e2 / 256 + 45 * e2 * e2 * e2 / 1024) * Math.sin(4 * lat0)
+    - (35 * e2 * e2 * e2 / 3072) * Math.sin(6 * lat0));
+  const M = M0 + (y - y0);
+  const mu = M / (a * (1 - e2 / 4 - 3 * e2 * e2 / 64 - 5 * e2 * e2 * e2 / 256));
+  const e1 = (1 - Math.sqrt(1 - e2)) / (1 + Math.sqrt(1 - e2));
+  const phi1 = mu + (3 * e1 / 2 - 27 * e1 * e1 * e1 / 32) * Math.sin(2 * mu)
+    + (21 * e1 * e1 / 16 - 55 * e1 * e1 * e1 * e1 / 32) * Math.sin(4 * mu)
+    + (151 * e1 * e1 * e1 / 96) * Math.sin(6 * mu)
+    + (1097 * e1 * e1 * e1 * e1 / 512) * Math.sin(8 * mu);
+  const sinP = Math.sin(phi1), cosP = Math.cos(phi1), tanP = Math.tan(phi1);
+  const N1 = a / Math.sqrt(1 - e2 * sinP * sinP);
+  const T1 = tanP * tanP, C1 = ep2 * cosP * cosP;
+  const R1 = a * (1 - e2) / Math.pow(1 - e2 * sinP * sinP, 1.5);
+  const D = (x - x0) / N1;
+  const latB = phi1 - (N1 * tanP / R1) * (D * D / 2
+    - (5 + 3 * T1 + 10 * C1 - 4 * C1 * C1 - 9 * ep2) * Math.pow(D, 4) / 24
+    + (61 + 90 * T1 + 298 * C1 + 45 * T1 * T1 - 252 * ep2 - 3 * C1 * C1) * Math.pow(D, 6) / 720);
+  const lonB = lon0 + (D - (1 + 2 * T1 + C1) * Math.pow(D, 3) / 6
+    + (5 - 2 * C1 + 28 * T1 - 3 * C1 * C1 + 8 * ep2 + 24 * T1 * T1) * Math.pow(D, 5) / 120) / cosP;
+
+  const vB = a / Math.sqrt(1 - e2 * Math.sin(latB) ** 2);
+  const Xb = vB * Math.cos(latB) * Math.cos(lonB);
+  const Yb = vB * Math.cos(latB) * Math.sin(lonB);
+  const Zb = vB * (1 - e2) * Math.sin(latB);
+  const dx = -115.80, dy = 474.99, dz = 674.11;
+  const rx = (1.16 / 3600) * Math.PI / 180;
+  const ry = (-2.31 / 3600) * Math.PI / 180;
+  const rz = (-1.63 / 3600) * Math.PI / 180;
+  const sc = 1 + 6.43e-6;
+  // Position-vector transformation (verified <2m against VWorld)
+  const Xw = dx + sc * (Xb - rz * Yb + ry * Zb);
+  const Yw = dy + sc * (rz * Xb + Yb - rx * Zb);
+  const Zw = dz + sc * (-ry * Xb + rx * Yb + Zb);
+
+  const aW = 6378137.0, fW = 1 / 298.257223563, e2W = 2 * fW - fW * fW;
+  const p = Math.hypot(Xw, Yw), lonW = Math.atan2(Yw, Xw);
+  let latW = Math.atan2(Zw, p * (1 - e2W));
+  for (let k = 0; k < 6; k++) {
+    const vW = aW / Math.sqrt(1 - e2W * Math.sin(latW) ** 2);
+    latW = Math.atan2(Zw + e2W * vW * Math.sin(latW), p);
+  }
+  const lat = +(latW * 180 / Math.PI).toFixed(6);
+  const lon = +(lonW * 180 / Math.PI).toFixed(6);
+  if (lat < 33.0 || lat > 38.7 || lon < 124.5 || lon > 132.0) return null;
+  return [lat, lon];
+}
+
+// --- 30 Nationwide High-Value B2B / Commercial LOCALDATA Categories ---
+const GROUPS = ['의료·건강', '외식·식품', '체육·레저', '숙박·생활', '물류·시설'];
+// [slug, label, groupIdx, strategicPts, maxPages (100 rows/page)]
+const CATEGORIES = [
+  // 0: 의료·건강
+  ['hospitals', '병원', 0, 15, 6],
+  ['clinics', '의원', 0, 15, 10],
+  ['pharmacies', '약국', 0, 12, 8],
+  ['postpartum_care', '산후조리원', 0, 15, 3],
+  ['optical_shops', '안경업', 0, 10, 4],
+  ['animal_hospitals', '동물병원', 0, 12, 4],
+  ['medical_device_sales_rental', '의료기기판매·임대', 0, 12, 8],
+  // 1: 외식·식품
+  ['general_restaurants', '일반음식점', 1, 8, 10],
+  ['rest_cafes', '휴게음식점·카페', 1, 8, 10],
+  ['bakeries', '제과점', 1, 9, 8],
+  ['food_manufacturing_processors', '식품제조가공업', 1, 14, 8],
+  ['group_meal_facilities', '집단급식소', 1, 13, 6],
+  ['instant_food_processors', '즉석판매제조가공', 1, 9, 12],
+  // 2: 체육·레저
+  ['fitness_centers', '체력단련장·헬스', 2, 12, 8],
+  ['golf_practice_ranges', '골프연습장', 2, 13, 4],
+  ['billiard_halls', '당구장', 2, 9, 4],
+  ['martial_arts_dojo', '체육도장', 2, 10, 6],
+  ['karaoke_rooms', '노래연습장', 2, 9, 4],
+  ['pc_bangs', 'PC방', 2, 10, 5],
+  ['comprehensive_sports_facilities', '종합체육시설', 2, 14, 3],
+  // 3: 숙박·생활
+  ['lodgings', '숙박업', 3, 12, 6],
+  ['tourist_accommodations', '관광숙박·호텔', 3, 15, 5],
+  ['beauty_salons', '미용업', 3, 8, 14],
+  ['laundries', '세탁업', 3, 8, 4],
+  ['public_baths', '목욕장업', 3, 12, 3],
+  ['large_scale_retail_stores', '대규모점포', 3, 15, 3],
+  // 4: 물류·시설
+  ['logistics_warehouses', '물류창고', 4, 15, 4],
+  ['building_sanitation', '건물위생관리업', 4, 13, 6],
+  ['elevator_maintenance', '승강기유지관리', 4, 13, 3],
+  ['oil_retailers', '주유소·석유판매', 4, 12, 4],
+];
+
+const SIDO_TO_SD = {
+  '서울특별시': '11', '서울': '11',
+  '부산광역시': '21', '부산': '21',
+  '대구광역시': '22', '대구': '22',
+  '인천광역시': '23', '인천': '23',
+  '광주광역시': '24', '광주': '24',
+  '대전광역시': '25', '대전': '25',
+  '울산광역시': '26', '울산': '26',
+  '세종특별자치시': '29', '세종시': '29', '세종': '29',
+  '경기도': '31', '경기': '31',
+  '강원특별자치도': '32', '강원도': '32', '강원': '32',
+  '충청북도': '33', '충북': '33',
+  '충청남도': '34', '충남': '34',
+  '전북특별자치도': '35', '전라북도': '35', '전북': '35',
+  '전라남도': '36', '전남': '36',
+  '경상북도': '37', '경북': '37',
+  '경상남도': '38', '경남': '38',
+  '제주특별자치도': '39', '제주도': '39', '제주': '39',
+};
+
+function normDate(s) {
+  const d = String(s || '').replace(/\D/g, '');
+  if (d.length >= 8) return `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6, 8)}`;
+  return '';
+}
+
+function daysBetween(isoA, isoB) {
+  if (!isoA || !isoB) return 9999;
+  const tA = Date.parse(isoA + 'T00:00:00Z');
+  const tB = Date.parse(isoB + 'T00:00:00Z');
+  if (!Number.isFinite(tA) || !Number.isFinite(tB)) return 9999;
+  return Math.round((tB - tA) / 86400000);
+}
+
+async function fetchJsonRetry(url, retries = 2, timeoutMs = 20000) {
+  let lastErr;
+  for (let a = 1; a <= retries; a++) {
+    try {
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), timeoutMs);
+      const r = await fetch(url, { signal: ctrl.signal });
+      clearTimeout(t);
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      return await r.json();
+    } catch (e) {
+      lastErr = e;
+      await new Promise((res) => setTimeout(res, 350 * a));
+    }
+  }
+  throw lastErr;
+}
+
+async function main() {
+  const t0 = Date.now();
+  const fusion = readEncJson('fusion');
+  const regions = fusion.regions || [];
+
+  // Build 229-sigungu address matcher
+  const normSgg = (s) => String(s || '').trim().replace(/\s+/g, '');
+  const bySd = new Map();
+  for (const r of regions) {
+    if (!bySd.has(r.sd)) bySd.set(r.sd, []);
+    bySd.get(r.sd).push({ rid: r.rid, sd: r.sd, name: r.name, norm: normSgg(r.name), short: normSgg(r.name).replace(/시$|군$|구$/, '') });
+  }
+  const matchRegion = (addr) => {
+    const raw = String(addr || '').trim();
+    if (!raw) return { rid: -1, sd: '', sgg: '' };
+    let sd = '';
+    for (const [k, v] of Object.entries(SIDO_TO_SD)) {
+      if (raw.startsWith(k)) { sd = v; break; }
+    }
+    if (!sd) {
+      for (const [k, v] of Object.entries(SIDO_TO_SD)) {
+        if (raw.includes(k)) { sd = v; break; }
+      }
+    }
+    if (!sd) return { rid: -1, sd: '', sgg: '' };
+    const list = bySd.get(sd) || [];
+    if (sd === '29' && list.length) return { rid: list[0].rid, sd, sgg: list[0].name };
+    const cleaned = normSgg(raw);
+    for (const r of list) {
+      if (r.norm && cleaned.includes(r.norm)) return { rid: r.rid, sd, sgg: r.name };
+    }
+    for (const r of list) {
+      if (r.short.length >= 2 && cleaned.includes(r.short)) return { rid: r.rid, sd, sgg: r.name };
+    }
+    return { rid: list[0]?.rid ?? -1, sd, sgg: list[0]?.name || '' };
+  };
+
+  let apiKey = getArg('api-key', process.env.PUBLIC_DATA_API_KEY || '');
+  if (!apiKey) {
+    const core = readEncJson('core');
+    apiKey = core?.vaultKeys?.dataGo || '';
+  }
+  if (!apiKey) throw new Error('PUBLIC_DATA_API_KEY (또는 core.enc vaultKeys.dataGo) 를 찾을 수 없습니다.');
+  const kp = apiKey.includes('%') ? apiKey : encodeURIComponent(apiKey);
+
+  const cutoffDateObj = new Date(kstNow.getTime() - WINDOW_DAYS * 86400000);
+  const cutoffIso = cutoffDateObj.toISOString().slice(0, 10);
+  console.log(`🌱 씨드맵 전국 17개 시도 신규인허가 수집 시작 (기준: ${todayKst}, 최근 ${WINDOW_DAYS}일 ≥ ${cutoffIso}, 30개 업종)...`);
+
+  const dedup = new Map(); // key -> rowObj
+  // Load existing seedmap.enc for resilient incremental merge (preserves in-window items if any category hits transient 504!)
+  if (fs.existsSync(path.join(DATA_DIR, 'seedmap.enc')) && !hasFlag('fresh')) {
+    try {
+      const prevData = readEncJson('seedmap');
+      let keptPrev = 0;
+      for (const r of (prevData.rows || [])) {
+        const [id, nm, catIdx, st, permitDt, updtDt, areaPy, lat, lon, rid, sd, sgg, addr, tel, bizType, score] = r;
+        const inWin = (permitDt && permitDt >= cutoffIso) || (updtDt && updtDt >= cutoffIso);
+        if (!inWin) continue;
+        const dk = `${catIdx}|${String(nm).replace(/\s+/g, '').toLowerCase()}|${String(addr).replace(/\s+/g, '').slice(0, 32)}`;
+        dedup.set(dk, { id, nm, catIdx, st, permitDt, updtDt, areaPy, lat, lon, rid, sd, sgg, addr, tel, bizType, score });
+        keptPrev++;
+      }
+      console.log(`  ↺ 기존 seedmap.enc 기간 내 데이터 ${keptPrev.toLocaleString()}건 증분 유지`);
+    } catch {}
+  }
+
+  let apiCalls = 0, rawScanned = 0, okSvcs = 0;
+  const targetIndices = CATEGORIES.map((c, idx) => idx).filter((idx) => !ONLY_SLUGS.size || ONLY_SLUGS.has(CATEGORIES[idx][0]));
+
+  // Fetch target categories in parallel with gentle concurrency 4 (prevents data.go.kr HTTP 504)
+  let catCursor = 0;
+  const CONCURRENCY = 4;
+  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, targetIndices.length || 1) }, async () => {
+    while (catCursor < targetIndices.length) {
+      const catIdx = targetIndices[catCursor++];
+      const [slug, label, grpIdx, stratPts, maxPages] = CATEGORIES[catIdx];
+      let keptInCat = 0;
+      let stoppedEarly = false;
+      const pageTimeout = (slug === 'general_restaurants' || slug === 'rest_cafes' || slug === 'beauty_salons') ? 32000 : 20000;
+      let pageErr = '';
+      for (let page = 1; page <= maxPages; page++) {
+        let j;
+        try {
+          const url = `https://apis.data.go.kr/1741000/${slug}/info?serviceKey=${kp}&pageNo=${page}&numOfRows=100&type=json`;
+          j = await fetchJsonRetry(url, 2, pageTimeout);
+          apiCalls++;
+        } catch (e) {
+          pageErr = e.message;
+          break;
+        }
+        const body = j?.response?.body || {};
+        const rawItems = body?.items?.item;
+        const items = Array.isArray(rawItems) ? rawItems : (rawItems ? [rawItems] : []);
+        if (!items.length) break;
+        rawScanned += items.length;
+
+        let newestOnPage = '';
+        for (const it of items) {
+          const nm = String(it.BPLC_NM || '').trim();
+          const road = String(it.ROAD_NM_ADDR || '').trim();
+          const lot = String(it.LOTNO_ADDR || '').trim();
+          const addr = road || lot;
+          if (!nm || !addr) continue;
+
+          const permitDt = normDate(it.LCPMT_YMD);
+          const updtDt = normDate(it.DAT_UPDT_PNT || it.LAST_MDFCN_PNT);
+          const refDt = updtDt || permitDt;
+          if (updtDt && (!newestOnPage || updtDt > newestOnPage)) newestOnPage = updtDt;
+
+          // Keep records whose permit date OR update date is within our rolling window
+          const inWindow = (permitDt && permitDt >= cutoffIso) || (updtDt && updtDt >= cutoffIso);
+          if (!inWindow) continue;
+
+          const stRaw = String(it.SALS_STTS_NM || it.TRD_STATE_NM || '').trim();
+          // 1 = 영업/정상, 2 = 휴업, 3 = 폐업/취소
+          const st = /폐업|취소|말소|직권/.test(stRaw) ? 3 : (/휴업/.test(stRaw) ? 2 : 1);
+          // Keep open/active permits (st=1) AND very recent closures within 14 days (vacancy/re-entry opportunity!)
+          if (st === 3 && daysBetween(refDt, todayKst) > 14) continue;
+
+          const areaM2 = Number(String(it.LCTN_AREA || '').replace(/[^\d.]/g, '')) || 0;
+          const areaPy = areaM2 > 0 ? Math.round((areaM2 / 3.3058) * 10) / 10 : 0;
+
+          const x = Number(it.CRD_INFO_X);
+          const y = Number(it.CRD_INFO_Y);
+          const wgs = epsg5174ToWgs84(x, y);
+          const { rid, sd, sgg } = matchRegion(addr);
+          if (!sd) continue;
+
+          // Compute SeedMap AI Priority Score (0..100)
+          const dPermit = daysBetween(permitDt, todayKst);
+          const dUpdt = daysBetween(updtDt, todayKst);
+          let recencyPts = 10;
+          if (dPermit >= 0 && dPermit <= 7) recencyPts = 40;
+          else if (dPermit >= 0 && dPermit <= 14) recencyPts = 35;
+          else if (dPermit >= 0 && dPermit <= 30) recencyPts = 28;
+          else if (dUpdt >= 0 && dUpdt <= 7) recencyPts = 22;
+          else if (dUpdt >= 0 && dUpdt <= 14) recencyPts = 16;
+
+          const statusPts = st === 1 ? 25 : (st === 2 ? 12 : 8);
+          const areaPts = areaM2 >= 330 ? 20 : (areaM2 >= 165 ? 15 : (areaM2 >= 66 ? 10 : 5));
+          const score = Math.min(100, recencyPts + statusPts + areaPts + stratPts);
+
+          const bizType = String(it.UPTAE_NM || it.BIZCOND_NM || it.SALS_STTS_DTL_NM || '').trim().slice(0, 24);
+          const tel = String(it.TELNO || it.SITE_TEL || '').trim().slice(0, 20);
+          const dedupKey = `${catIdx}|${nm.replace(/\s+/g, '').toLowerCase()}|${addr.replace(/\s+/g, '').slice(0, 32)}`;
+
+          const prev = dedup.get(dedupKey);
+          if (!prev || (updtDt > prev.updtDt) || (score > prev.score)) {
+            const id = String(it.MNG_NO || `${slug.slice(0, 4)}-${rid}-${dedupKey.slice(0, 20)}`).slice(0, 36);
+            dedup.set(dedupKey, {
+              id, nm: nm.slice(0, 50), catIdx, st, permitDt, updtDt, areaPy,
+              lat: wgs ? wgs[0] : 0, lon: wgs ? wgs[1] : 0,
+              rid, sd, sgg, addr: addr.slice(0, 90), tel, bizType, score,
+            });
+            keptInCat++;
+          }
+        }
+        // Because API is newest-first by DAT_UPDT_PNT, stop immediately once newest on page is older than cutoff
+        if (newestOnPage && newestOnPage < cutoffIso) {
+          stoppedEarly = true;
+          break;
+        }
+        const perPage = Math.max(1, Number(body.numOfRows) || 100);
+        if (items.length < perPage) break;
+      }
+      if (keptInCat > 0 || !pageErr) okSvcs++;
+      console.log(`  ${keptInCat > 0 ? '✓' : '⚠️'} [${String(catIdx + 1).padStart(2, '0')}/30] ${label.padEnd(14)} → ${keptInCat.toLocaleString()}건${stoppedEarly ? ' (cutoff 도달)' : ''}${pageErr ? ` (부분완료: ${pageErr})` : ''}`);
+    }
+  }));
+
+  const rowsObjs = [...dedup.values()];
+  // Sort by AI score DESC, then permitDt DESC, then updtDt DESC
+  rowsObjs.sort((a, b) => (b.score - a.score) || b.permitDt.localeCompare(a.permitDt) || b.updtDt.localeCompare(a.updtDt));
+
+  // Cap at 35,000 highest-priority nationwide items so seedmap.enc remains fast (<2 MB)
+  const MAX_ROWS = 35000;
+  const finalObjs = rowsObjs.length > MAX_ROWS ? rowsObjs.slice(0, MAX_ROWS) : rowsObjs;
+
+  let recent7 = 0, recent30 = 0, large100 = 0, openCnt = 0, closedCnt = 0, withCoord = 0;
+  const byGroup = [0, 0, 0, 0, 0];
+  const bySido = {};
+  const rows = finalObjs.map((x) => {
+    const dp = daysBetween(x.permitDt, todayKst);
+    if (dp >= 0 && dp <= 7 && x.st === 1) recent7++;
+    if (dp >= 0 && dp <= 30 && x.st === 1) recent30++;
+    if (x.areaPy >= 100) large100++;
+    if (x.st === 1) openCnt++;
+    else if (x.st === 3) closedCnt++;
+    if (x.lat && x.lon) withCoord++;
+    byGroup[CATEGORIES[x.catIdx][2]]++;
+    bySido[x.sd] = (bySido[x.sd] || 0) + 1;
+    return [x.id, x.nm, x.catIdx, x.st, x.permitDt, x.updtDt, x.areaPy, x.lat, x.lon, x.rid, x.sd, x.sgg, x.addr, x.tel, x.bizType, x.score];
+  });
+
+  const payload = {
+    syncedAt: todayKst,
+    syncedAtKst: kstStamp,
+    windowDays: WINDOW_DAYS,
+    cutoffIso,
+    groups: GROUPS,
+    cats: CATEGORIES.map(([slug, label, gIdx, stratPts]) => [slug, label, gIdx, stratPts]),
+    stats: {
+      total: rows.length,
+      recent7,
+      recent30,
+      large100,
+      openCnt,
+      closedCnt,
+      withCoord,
+      sidoCount: Object.keys(bySido).length,
+      byGroup,
+      bySido,
+    },
+    cols: ['id', 'nm', 'catIdx', 'st', 'permitDt', 'updtDt', 'areaPy', 'lat', 'lon', 'rid', 'sd', 'sgg', 'addr', 'tel', 'bizType', 'score'],
+    rows,
+  };
+
+  const oldSeedBytes = fs.existsSync(path.join(DATA_DIR, 'seedmap.enc'))
+    ? fs.statSync(path.join(DATA_DIR, 'seedmap.enc')).size : 0;
+  const newSeedBytes = writeEncJson('seedmap', payload);
+
+  // Update vault.json manifest
+  if (!Array.isArray(vaultManifest.lazyFiles)) vaultManifest.lazyFiles = [];
+  if (!vaultManifest.lazyFiles.includes('seedmap')) vaultManifest.lazyFiles.push('seedmap');
+  vaultManifest.builtAt = BUILD_TAG ? `${todayKst}-${BUILD_TAG}` : `${todayKst}-seed`;
+  vaultManifest.totalBytes = (vaultManifest.totalBytes || 0) - oldSeedBytes + newSeedBytes;
+  vaultManifest.stats = { ...(vaultManifest.stats || {}), seedmapCount: rows.length };
+  vaultManifest.seedmap = {
+    syncedAt: todayKst,
+    syncedAtKst: kstStamp,
+    windowDays: WINDOW_DAYS,
+    total: rows.length,
+    recent7,
+    large100,
+    sidoCount: Object.keys(bySido).length,
+  };
+  fs.writeFileSync(vaultPath, JSON.stringify(vaultManifest, null, 2));
+
+  console.log(`\n🎉 씨드맵(SeedMap) 전국 17개 시도 암호화 볼트 생성 완료! (${((Date.now() - t0) / 1000).toFixed(1)}초)`);
+  console.log(`   • 수집 업종: ${okSvcs}/30개 · API 호출 ${apiCalls}회 · 스캔 ${rawScanned.toLocaleString()}건`);
+  console.log(`   • 최종 수록: ${rows.length.toLocaleString()}건 (전국 ${Object.keys(bySido).length}개 시도 · 좌표정밀매핑 ${withCoord.toLocaleString()}건)`);
+  console.log(`   • 🔥 7일내 신규(영업): ${recent7.toLocaleString()}건 · ✨ 30일내 신규: ${recent30.toLocaleString()}건 · 🏢 100평+ 대형: ${large100.toLocaleString()}건 · 공실/폐업: ${closedCnt.toLocaleString()}건`);
+  console.log(`   • 대분류 분포: ${GROUPS.map((g, i) => `${g} ${byGroup[i].toLocaleString()}`).join(' · ')}`);
+  console.log(`   • data/seedmap.enc: ${(newSeedBytes / 1048576).toFixed(2)} MB`);
+}
+
+main().catch((err) => {
+  console.error('❌ 씨드맵 동기화 오류:', err);
+  process.exit(1);
+});

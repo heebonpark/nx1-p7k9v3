@@ -17,7 +17,7 @@ permissions:
 jobs:
   sync-seedmap:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 12
 
     steps:
       - name: Checkout repository
@@ -36,16 +36,22 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Collect & Encrypt Nationwide SeedMap (17 Sidos / 229 Sigungu)
+      - name: Collect, Geocode & Encrypt Nationwide SeedMap (17 Sidos / 40 B2B Categories)
         env:
           VAULT_PASSWORD: ${{ secrets.VAULT_PASSWORD }}
           PUBLIC_DATA_API_KEY: ${{ secrets.PUBLIC_DATA_API_KEY }}
+          VWORLD_API_KEY: ${{ secrets.VWORLD_API_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           SEEDMAP_DAYS: ${{ github.event.inputs.days || '30' }}
         run: |
           if [ "${{ github.event_name }}" = "schedule" ]; then
-            node scripts/sync-seedmap.mjs --days "$SEEDMAP_DAYS" --skip-holiday
+            node scripts/sync-seedmap.mjs --days "$SEEDMAP_DAYS" --skip-holiday --brief-out /tmp/seedmap_brief.md
           else
-            node scripts/sync-seedmap.mjs --days "$SEEDMAP_DAYS"
+            node scripts/sync-seedmap.mjs --days "$SEEDMAP_DAYS" --brief-out /tmp/seedmap_brief.md
+          fi
+          if [ -f /tmp/seedmap_brief.md ]; then
+            cat /tmp/seedmap_brief.md >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Commit & Push Updated Encrypted SeedMap
@@ -55,7 +61,7 @@ jobs:
           git add data/seedmap.enc data/vault.json
           if [ -n "$(git status --porcelain)" ]; then
             TODAY_KST=$(TZ=Asia/Seoul date +'%Y-%m-%d')
-            git commit -m "chore(seedmap): 매일 07시 전국 17개 시도 신규인허가 자동갱신 (${TODAY_KST})"
+            git commit -m "chore(seedmap): 매일 07시 전국 17시도 40업종 신규인허가 자동갱신 (${TODAY_KST})"
             git push
           else
             echo "변경사항 없음 — 커밋 생략"

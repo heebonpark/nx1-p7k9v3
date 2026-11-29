@@ -11230,7 +11230,7 @@ function renderSeedmapTab() {
   const smKeys = { tile: 'seedLeafletTile', hyb: 'seedLeafletHybrid', wms: 'seedLeafletWms', ruler: 'seedLeafletRuler', rulerPts: 'seedRulerPts' };
   S.seedLeafletMap = L.map(mapEl, { zoomControl: true, preferCanvas: true }).setView([36.5, 127.8], 7);
   applyDomainBaseMap(S.seedLeafletMap, smKeys, S.seedMapBase);
-  applyDomainWms(S.seedLeafletMap, smKeys, S.seedWms);
+  applyDomainWms(S.seedLeafletMap, 'seedLeafletWms', S.seedWms);
   S.seedLeafletLayer = L.layerGroup().addTo(S.seedLeafletMap);
   S.seedLeafletCatch = L.layerGroup().addTo(S.seedLeafletMap);
   S.seedLeafletRuler = L.layerGroup().addTo(S.seedLeafletMap);
@@ -11386,8 +11386,7 @@ function renderSeedmapTab() {
   S.seedLeafletMap.on('click', (e) => {
     if (S._justClickedSeedMk) { S._justClickedSeedMk = false; return; }
     if (S.seedRulerMode) {
-      S.seedRulerPts.push([e.latlng.lat, e.latlng.lng]);
-      renderDomainRuler(S.seedLeafletMap, smKeys);
+      handleDomainRulerClick(S.seedLeafletMap, S.seedLeafletRuler, S.seedRulerPts, e.latlng);
       return;
     }
     runSeedCatchment(e.latlng.lat, e.latlng.lng, '선택 지점');
@@ -11396,20 +11395,7 @@ function renderSeedmapTab() {
   drawSeedMarkers(true);
 
   const locateSeedGps = () => {
-    if (!navigator.geolocation) { toast('이 브라우저는 위치 정보(GPS)를 지원하지 않습니다.'); return; }
-    toast('📍 내 현위치 주변 신규인허가를 탐색 중…');
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        const { latitude: la, longitude: lo, accuracy } = pos.coords;
-        S.seedLeafletGps.clearLayers();
-        if (accuracy && accuracy < 3000) L.circle([la, lo], { radius: accuracy, color: '#2563eb', fillColor: '#3b82f6', fillOpacity: 0.12, weight: 1, interactive: false }).addTo(S.seedLeafletGps);
-        L.marker([la, lo], { zIndexOffset: 3000, icon: L.divIcon({ className: '', html: '<div class="gps-pulse-dot"></div>', iconSize: [18, 18], iconAnchor: [9, 9] }) }).addTo(S.seedLeafletGps);
-        S.seedLeafletMap.setView([la, lo], 14);
-        runSeedCatchment(la, lo, '📍 내 현위치');
-      },
-      () => toast('위치 권한이 차단되었거나 확인할 수 없습니다.'),
-      { enableHighAccuracy: true, timeout: 10000 }
-    );
+    locateGpsOnDomainMap(S.seedLeafletMap, S.seedLeafletGps, 14, (la, lo) => runSeedCatchment(la, lo, '📍 내 현위치'));
   };
 
   $('hudSeedGps')?.addEventListener('click', locateSeedGps);
@@ -11438,7 +11424,7 @@ function renderSeedmapTab() {
     S.seedWms[k] = !S.seedWms[k];
     b.classList.toggle('on-emerald', S.seedWms[k]);
     if (k === 'heat') renderSeedHeat();
-    else applyDomainWms(S.seedLeafletMap, smKeys, S.seedWms);
+    else applyDomainWms(S.seedLeafletMap, 'seedLeafletWms', S.seedWms);
   }));
   $('mainStage').querySelectorAll('[data-sm-mode]').forEach((b) => b.addEventListener('click', () => {
     S.seedMapMode = b.dataset.smMode;

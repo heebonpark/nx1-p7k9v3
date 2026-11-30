@@ -3878,9 +3878,12 @@ const S = {
   seedQ: '', seedSd: '', seedSgg: '', seedGroup: '', seedCat: '', seedDays: '', seedStatus: '1', seedKind: '', seedCloseRange: '', seedMinPy: 0, seedAreaRange: '', seedMinScore: 0, seedHasTel: false, seedOnlyCoord: false, seedHideVisited: false, seedAct: '', seedSort: 'score', seedPage: 1,
   seedExpertMode: 'balanced', // balanced | large | speed | b2b | vacancy
   seedViewportSync: false, seedInViewIds: null, seedTrendOpen: false, seedRouteOpen: false,
+  seedOrigin: null, // { lat, lon, label, isGps }
+  seedNearbyRad: 0, // 0 | 1000 | 3000 | 5000 | 10000
+  seedRouteReturn: false,
   seedRouteIds: [],
   seedSavedPresets: [],
-  seedActs: {}, // id -> { st: 'visited'|'consult'|'star', memo, navCnt, updatedAt }
+  seedActs: {}, // id -> { st: 'visited'|'consult'|'star', memo, followUp, navCnt, updatedAt }
   // Hub & Pipeline
   pipeline: [],
   pipeStageFilter: '',
@@ -10823,9 +10826,9 @@ function seedCloseStageMeta(dClose) {
 
 function saveSeedAct(id, patch) {
   if (!id) return;
-  const cur = S.seedActs[id] || { st: '', memo: '', navCnt: 0, updatedAt: '' };
+  const cur = S.seedActs[id] || { st: '', memo: '', followUp: '', navCnt: 0, updatedAt: '' };
   const next = { ...cur, ...patch, updatedAt: getTodayKstIso() };
-  if (!next.st && !next.memo && !next.navCnt) delete S.seedActs[id];
+  if (!next.st && !next.memo && !next.followUp && !next.navCnt) delete S.seedActs[id];
   else S.seedActs[id] = next;
   try { localStorage.setItem(tStorageKey(SEED_ACT_KEY), JSON.stringify(S.seedActs)); } catch {}
 }
@@ -10883,17 +10886,78 @@ function computeSeedExpertScore(r, cat, dPermit, mode) {
   return base;
 }
 
-function optimizeSeedRouteTsp(stops, originLatLon) {
-  if (stops.length <= 2) return stops;
+const SEED_QUICK_MEMOS = ['부재중(재방문)', '명함전달', '견적요청', '관심높음', '타사사용중', '폐업공실확인', '임대문의중'];
+
+function getSeedOrigin() {
+  if (S.seedOrigin && Number.isFinite(S.seedOrigin.lat) && Number.isFinite(S.seedOrigin.lon)) return S.seedOrigin;
+  if (S.gpsPos && Number.isFinite(S.gpsPos.lat) && Number.isFinite(S.gpsPos.lon)) {
+    return { lat: S.gpsPos.lat, lon: S.gpsPos.lon, label: '📍 내 현위치', isGps: true };
+  }
+  return null;
+}
+
+function fmtDistShort(m) {
+  if (!Number.isFinite(m) || m < 0) return '-';
+  return m >= 1000 ? `${(m / 1000).toFixed(1)}km` : `${Math.round(m)}m`;
+}
+
+function seedKakaoNavUrl(destName, destLat, destLon, destAddr = '', origin = null) {
+  if (destLat && destLon) {
+    if (origin && Number.isFinite(origin.lat) && Number.isFinite(origin.lon)) {
+      const oLbl = String(origin.label || '내 현위치').replace(/^[^\w가-힣]+/, '').trim() || '내 현위치';
+      return `https://map.kakao.com/link/from/${encodeURIComponent(oLbl)},${origin.lat.toFixed(6)},${origin.lon.toFixed(6)}/to/${encodeURIComponent(destName)},${destLat},${destLon}`;
+    }
+    return `https://map.kakao.com/link/to/${encodeURIComponent(destName)},${destLat},${destLon}`;
+  }
+  return `https://map.kakao.com/link/search/${encodeURIComponent(`${destName} ${destAddr || ''}`)}`;
+}
+
+function acquireSeedGps(onReady, { forceRefresh = false, fallbackCenter = true } = {}) {
+  if (!forceRefresh && S.gpsPos && (Date.now() - (S.gpsPos.ts || 0) < 60000)) {
+    S.seedOrigin = { lat: S.gpsPos.lat, lon: S.gpsPos.lon, label: '📍 내 현위치', isGps: true };
+    onReady?.(S.seedOrigin, false);
+    return;
+  }
+  const fallback = (reason) => {
+    if (fallbackCenter && S.seedLeafletMap) {
+      const c = S.seedLeafletMap.getCenter();
+      S.seedOrigin = { lat: c.lat, lon: c.lng, label: '🎯 지도 중심', isGps: false };
+      toast(`📍 ${reason} → 현재 지도 중심을 출발지로 적용했습니다.`);
+      onReady?.(S.seedOrigin, true);
+    } else {
+      toast(`📍 GPS 조회 실패: ${reason}`);
+    }
+  };
+  if (!navigator.geolocation) return fallback('GPS 미지원 브라우저');
+  toast('📍 현재 GPS 위치 확인 중…');
+  navigator.geolocation.getCurrentPosition(
+    (pos) => {
+      const { latitude: lat, longitude: lon, accuracy: acc } = pos.coords;
+      S.gpsPos = { lat, lon, acc: acc || 30, ts: Date.now() };
+      S.seedOrigin = { lat, lon, label: '📍 내 현위치', isGps: true };
+      onReady?.(S.seedOrigin, false);
+    },
+    (err) => fallback(err.code === 1 ? '위치 권한 거부' : (err.message || '신호 지연')),
+    { enableHighAccuracy: true, timeout: 8000, maximumAge: 15000 }
+  );
+}
+
+function optimizeSeedRouteTsp(stops, originLatLon, returnToOrigin = false) {
+  if (stops.length <= 1) return [...stops];
   const dist = (a, b) => haversineM(a.lat, a.lon, b.lat, b.lon);
-  // Nearest-neighbor from origin (GPS if present, else stops[0])
+  const origPt = originLatLon ? { lat: originLatLon[0], lon: originLatLon[1] } : null;
+  if (stops.length === 2) {
+    if (!origPt) return [...stops];
+    return dist(origPt, stops[0]) <= dist(origPt, stops[1]) ? [stops[0], stops[1]] : [stops[1], stops[0]];
+  }
+  // Nearest-neighbor from origin (GPS/custom point if present, else stops[0])
   const rem = [...stops];
   const order = [];
   let cur;
-  if (originLatLon) {
+  if (origPt) {
     let bestI = 0, bestD = Infinity;
     for (let i = 0; i < rem.length; i++) {
-      const d = haversineM(originLatLon[0], originLatLon[1], rem[i].lat, rem[i].lon);
+      const d = dist(origPt, rem[i]);
       if (d < bestD) { bestD = d; bestI = i; }
     }
     cur = rem.splice(bestI, 1)[0];
@@ -10910,13 +10974,16 @@ function optimizeSeedRouteTsp(stops, originLatLon) {
     cur = rem.splice(bestI, 1)[0];
     order.push(cur);
   }
-  // 2-opt refinement pass for crisp shortest path
-  for (let pass = 0; pass < 3; pass++) {
+  // 2-opt refinement pass (anchored to origin when present, plus optional round-trip return!)
+  const startIdx = origPt ? 0 : 1;
+  for (let pass = 0; pass < 4; pass++) {
     let improved = false;
-    for (let i = 1; i < order.length - 1; i++) {
+    for (let i = startIdx; i < order.length - 1; i++) {
+      const prevNode = i === 0 ? origPt : order[i - 1];
       for (let k = i + 1; k < order.length; k++) {
-        const before = dist(order[i - 1], order[i]) + (k + 1 < order.length ? dist(order[k], order[k + 1]) : 0);
-        const after = dist(order[i - 1], order[k]) + (k + 1 < order.length ? dist(order[i], order[k + 1]) : 0);
+        const nextNode = (k + 1 < order.length) ? order[k + 1] : (returnToOrigin && origPt ? origPt : null);
+        const before = (prevNode ? dist(prevNode, order[i]) : 0) + (nextNode ? dist(order[k], nextNode) : 0);
+        const after = (prevNode ? dist(prevNode, order[k]) : 0) + (nextNode ? dist(order[i], nextNode) : 0);
         if (after + 10 < before) {
           const seg = order.slice(i, k + 1).reverse();
           order.splice(i, k - i + 1, ...seg);
@@ -11015,6 +11082,7 @@ function renderSeedmapTab() {
     : [];
   if (S.seedSgg && !sggOpts.includes(S.seedSgg)) S.seedSgg = '';
 
+  const origin = getSeedOrigin();
   const rowById = new Map();
   const filtered = [];
   let recent7Cnt = 0, large100Cnt = 0, visitedCnt = 0, consultCnt = 0, starCnt = 0, pureNewCnt = 0, changedCnt = 0, closedFilteredCnt = 0;
@@ -11032,7 +11100,12 @@ function renderSeedmapTab() {
     const dClose = st === 3 ? seedDaysAgo(closeDt) : 9999;
     const kind = rawKind || (st === 3 ? 3 : (dPermit <= (sdData.windowDays || 30) ? 1 : 2));
     const score = computeSeedExpertScore(r, cat, dPermit, S.seedExpertMode);
-    rowById.set(id, { i, r, cat, gIdx, act, dPermit, closeDt, dClose, kind, score });
+    let distM = null;
+    if (origin) {
+      const [effLa, effLo] = (lat && lon) ? [lat, lon] : scatterFromRid(rid >= 0 ? rid : 0, id, 0.012);
+      distM = Math.round(haversineM(origin.lat, origin.lon, effLa, effLo));
+    }
+    rowById.set(id, { i, r, cat, gIdx, act, dPermit, closeDt, dClose, kind, score, distM });
 
     if (S.seedSd && sd !== S.seedSd) continue;
     if (S.seedSgg && sgg !== S.seedSgg) continue;
@@ -11043,9 +11116,11 @@ function renderSeedmapTab() {
     if (S.seedHasTel && !tel) continue;
     if (S.seedOnlyCoord && (!lat || !lon)) continue;
     if (S.seedHideVisited && act?.st === 'visited') continue;
+    if (S.seedNearbyRad > 0 && origin && (distM === null || distM > S.seedNearbyRad)) continue;
     if (S.seedAct === 'unvisited' && act?.st === 'visited') continue;
-    else if (S.seedAct === 'anyAct' && !act?.st) continue;
-    else if (S.seedAct && !['unvisited', 'anyAct'].includes(S.seedAct) && act?.st !== S.seedAct) continue;
+    else if (S.seedAct === 'anyAct' && !act?.st && !act?.memo && !act?.followUp) continue;
+    else if (S.seedAct === 'followup' && !act?.followUp) continue;
+    else if (S.seedAct && !['unvisited', 'anyAct', 'followup'].includes(S.seedAct) && act?.st !== S.seedAct) continue;
     if (S.seedViewportSync && S.seedInViewIds && !S.seedInViewIds.has(id)) continue;
 
     if (q) {
@@ -11088,13 +11163,14 @@ function renderSeedmapTab() {
     else if (act?.st === 'consult') consultCnt++;
     else if (act?.st === 'star') starCnt++;
 
-    filtered.push({ i, r, cat, gIdx, act, dPermit, closeDt, dClose, kind, score });
+    filtered.push({ i, r, cat, gIdx, act, dPermit, closeDt, dClose, kind, score, distM });
   }
 
   const cScopeTotal = cScope0_14 + cScope15_30 + cScope31_60;
   const cScopeMonth = cScope0_14 + cScope15_30;
 
-  if (S.seedSort === 'score') filtered.sort((a, b) => (b.score - a.score) || String(b.closeDt || b.r[4]).localeCompare(String(a.closeDt || a.r[4])));
+  if (S.seedSort === 'dist' && origin) filtered.sort((a, b) => ((a.distM ?? 9e9) - (b.distM ?? 9e9)) || (b.score - a.score));
+  else if (S.seedSort === 'score') filtered.sort((a, b) => (b.score - a.score) || String(b.closeDt || b.r[4]).localeCompare(String(a.closeDt || a.r[4])));
   else if (S.seedSort === 'date') filtered.sort((a, b) => String(b.closeDt || b.r[4] || b.r[5]).localeCompare(String(a.closeDt || a.r[4] || a.r[5])) || (b.score - a.score));
   else if (S.seedSort === 'closedDate') filtered.sort((a, b) => (a.dClose - b.dClose) || (b.score - a.score));
   else if (S.seedSort === 'area') filtered.sort((a, b) => (b.r[6] - a.r[6]) || (b.score - a.score));
@@ -11105,7 +11181,7 @@ function renderSeedmapTab() {
   S.seedPage = Math.min(S.seedPage, maxPage);
   const pageRows = filtered.slice((S.seedPage - 1) * perPage, S.seedPage * perPage);
 
-  // Build resolved route stops for TSP Multi-Stop Route Planner
+  // Build resolved route stops for GPS-Anchored TSP Multi-Stop Route Planner
   const routeStops = S.seedRouteIds
     .map((id) => rowById.get(id))
     .filter(Boolean)
@@ -11114,11 +11190,21 @@ function renderSeedmapTab() {
       return { ...x, lat: la, lon: lo };
     });
   let routeTotalM = 0;
+  if (origin && routeStops.length) {
+    routeTotalM += haversineM(origin.lat, origin.lon, routeStops[0].lat, routeStops[0].lon);
+  }
   for (let k = 1; k < routeStops.length; k++) routeTotalM += haversineM(routeStops[k - 1].lat, routeStops[k - 1].lon, routeStops[k].lat, routeStops[k].lon);
+  if (origin && S.seedRouteReturn && routeStops.length) {
+    routeTotalM += haversineM(routeStops[routeStops.length - 1].lat, routeStops[routeStops.length - 1].lon, origin.lat, origin.lon);
+  }
   const routeKm = +(routeTotalM / 1000).toFixed(1);
-  const routeDriveMin = Math.max(routeStops.length > 1 ? 5 : 0, Math.round((routeTotalM / 1000) * 2.4 + Math.max(0, routeStops.length - 1) * 3));
+  const routeDriveMin = routeStops.length ? Math.max(3, Math.round((routeTotalM / 1000) * 2.4 + Math.max(0, routeStops.length - (origin ? 0 : 1)) * 3)) : 0;
+  const routeWalkMin = routeStops.length ? Math.max(2, Math.round(routeTotalM / 72)) : 0;
+  const routeVisitedCnt = routeStops.filter((st) => st.act?.st === 'visited').length;
+  const routeProgPct = routeStops.length ? Math.round((routeVisitedCnt / routeStops.length) * 100) : 0;
+  const nextUnvisitedStop = routeStops.find((st) => st.act?.st !== 'visited') || null;
 
-  const actLabels = { unvisited: '미방문만', anyAct: '⭐ 활동기록 보유', visited: '✅ 방문완료', consult: '📞 상담중', star: '⭐ 관심업체' };
+  const actLabels = { unvisited: '미방문만', anyAct: '⭐ 활동기록 보유', followup: '📅 재방문 예정', visited: '✅ 방문완료', consult: '📞 상담중', star: '⭐ 관심업체' };
   const stLabels = { 1: '영업/정상', 2: '휴업', 3: '최근 폐업(공실)' };
   const kindLabels = { all: '🌐 인허가+폐업 동시표시', 1: '🔵 순수신규만', 2: '🔄 변경·양수양도만', 3: '🔴 폐업공실(60일)' };
   const activeTags = [];
@@ -11136,6 +11222,7 @@ function renderSeedmapTab() {
   if (S.seedHasTel) activeTags.push(['hasTel', '📞 전화보유만']);
   if (S.seedOnlyCoord) activeTags.push(['onlyCoord', '📍 정밀좌표만']);
   if (S.seedHideVisited) activeTags.push(['hideVis', '🙈 방문완료 제외']);
+  if (S.seedNearbyRad > 0 && origin) activeTags.push(['nearRad', `🚩 출발지 반경 ${fmtDistShort(S.seedNearbyRad)}`]);
   if (S.seedAct) activeTags.push(['act', actLabels[S.seedAct] || S.seedAct]);
   if (S.seedExpertMode !== 'balanced') activeTags.push(['expert', `🧠 ${SEED_EXPERT_MODES[S.seedExpertMode]?.label || S.seedExpertMode}`]);
   if (S.seedViewportSync) activeTags.push(['vp', '🗺️ 지도 화면내 연동']);
@@ -11178,6 +11265,7 @@ function renderSeedmapTab() {
           <button id="btnSeedViewList" class="btn btn-sm ${S.seedView === 'list' ? 'btn-primary' : ''}" type="button">📋 리스트만</button>
           ${S.seedView === 'map' ? `<button id="btnSeedMapOptToggle" class="btn btn-sm ${S.seedMapOptOpen ? 'btn-primary' : ''}" type="button">🎛️ 지도옵션 ${S.seedMapOptOpen ? '▴' : '▾'}</button>` : ''}
           <button id="btnSeedTrendToggle" class="btn btn-sm ${S.seedTrendOpen ? 'btn-primary' : ''}" type="button">📊 트렌드·백업 ${S.seedTrendOpen ? '▴' : '▾'}</button>
+          <button id="btnSeedGpsRoute" class="btn btn-sm btn-primary" type="button" title="현위치(또는 지도중심)에서 가까운 미방문 업체 TOP 5 최단경로 자동 생성">📍 현위치 최단경로</button>
           <button id="btnSeedRouteToggle" class="btn btn-sm ${S.seedRouteOpen || routeStops.length ? 'btn-emerald' : ''}" type="button">🚗 방문동선${routeStops.length ? ` (${routeStops.length})` : ''}</button>
           <button id="btnSeedCsv" class="btn btn-sm" type="button">📥 CSV</button>
           <button id="btnSeedReset" class="btn btn-sm" type="button">초기화</button>
@@ -11249,11 +11337,24 @@ function renderSeedmapTab() {
         <button id="btnSeedQ7" type="button" class="toggle-pill ${S.seedKind !== '3' && S.seedDays === '7' ? 'on' : ''}">🔥 7일내</button>
         <button id="btnSeedQ100" type="button" class="toggle-pill ${(S.seedAreaRange === '100+' || S.seedMinPy === 100) ? 'on-emerald' : ''}">🏢 100평+</button>
         <button id="btnSeedQMed" type="button" class="toggle-pill ${S.seedGroup === '0' ? 'on' : ''}">🏥 의료·건강</button>
+        <button id="btnSeedQNear" type="button" class="toggle-pill ${S.seedSort === 'dist' && origin ? 'on-emerald' : ''}" title="내 현위치(또는 지정 출발지) 가까운순 정렬">📍 가까운순</button>
         <button id="btnSeedQAct" type="button" class="toggle-pill ${S.seedAct === 'anyAct' ? 'on-emerald' : ''}">⭐ 내 활동</button>
         <button id="btnSeedFilterToggle" type="button" class="btn btn-sm ${S.seedFilterOpen ? 'btn-primary' : ''}">
           🎛️ 상세조건${seedFilterCnt > 0 ? `<span class="nx-filter-badge">${seedFilterCnt}</span>` : ''} ${S.seedFilterOpen ? '▴' : '▾'}
         </button>
       </div>
+
+      ${origin ? `
+        <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;padding:7px 10px;margin-bottom:8px;border-radius:10px;background:rgba(37,99,235,.06);border:1px solid rgba(37,99,235,.28)">
+          <span style="font-size:11.5px;font-weight:800;color:#1d4ed8">🚩 출발지: ${esc(origin.label)}</span>
+          <span style="font-size:11px;color:var(--muted)">반경:</span>
+          ${[[0, '전체'], [1000, '1km'], [3000, '3km'], [5000, '5km'], [10000, '10km']].map(([r, lb]) => `<button type="button" class="toggle-pill ${S.seedNearbyRad === r ? 'on' : ''}" data-near-rad="${r}">${lb}</button>`).join('')}
+          <button type="button" id="btnSeedAutoTop5" class="btn btn-emerald btn-sm" style="margin-left:auto">⚡ 주변 TOP 5 최단경로</button>
+          <button type="button" id="btnSeedAutoTop10" class="btn btn-sm">⚡ TOP 10</button>
+          <button type="button" id="btnSeedOriginRefresh" class="btn btn-sm" title="GPS 현위치 다시 측정">🔄 GPS갱신</button>
+          <button type="button" id="btnSeedOriginClear" class="btn btn-sm" title="출발지 해제">✕</button>
+        </div>
+      ` : ''}
 
       ${S.seedKind === '3' ? `
         <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;padding:7px 10px;margin-bottom:8px;border-radius:10px;background:rgba(190,18,60,.06);border:1px solid rgba(190,18,60,.25)">
@@ -11362,6 +11463,7 @@ function renderSeedmapTab() {
                   <option value="visited" ${S.seedAct === 'visited' ? 'selected' : ''}>✅ 방문완료</option>
                   <option value="consult" ${S.seedAct === 'consult' ? 'selected' : ''}>📞 상담중</option>
                   <option value="star" ${S.seedAct === 'star' ? 'selected' : ''}>⭐ 관심업체</option>
+                  <option value="followup" ${S.seedAct === 'followup' ? 'selected' : ''}>📅 재방문 예정만</option>
                   <option value="anyAct" ${S.seedAct === 'anyAct' ? 'selected' : ''}>⭐ 활동기록 보유 전체</option>
                 </select>
               </label>
@@ -11373,6 +11475,7 @@ function renderSeedmapTab() {
               <label class="nx-opt-field">↕️ 정렬 기준
                 <select id="fSeedSort" class="select">
                   <option value="score" ${S.seedSort === 'score' ? 'selected' : ''}>🎯 AI 선점점수 높은순</option>
+                  <option value="dist" ${S.seedSort === 'dist' ? 'selected' : ''}>📍 현위치(출발지) 가까운순</option>
                   <option value="date" ${S.seedSort === 'date' ? 'selected' : ''}>📅 최신 인허가·폐업일순</option>
                   <option value="closedDate" ${S.seedSort === 'closedDate' ? 'selected' : ''}>🚪 폐업 경과 짧은순 (최신공실)</option>
                   <option value="area" ${S.seedSort === 'area' ? 'selected' : ''}>🏢 면적(평수) 큰순</option>
@@ -11469,35 +11572,51 @@ function renderSeedmapTab() {
       ${S.seedRouteOpen ? `
         <div class="domain-box" style="margin-bottom:12px;border-color:rgba(16,185,129,.45);background:rgba(16,185,129,.05)">
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:8px">
-            <div>
-              <b style="font-size:13.5px">🚗 오늘의 현장 방문 동선 플래너 (TSP 최단경로)</b>
-              <span class="tag tag-seed" style="margin-left:6px">${routeStops.length}곳 · 약 ${routeKm}km · 차량 약 ${routeDriveMin}분</span>
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+              <b style="font-size:13.5px">🚗 오늘의 현장 방문 동선 플래너 (현위치 출발 TSP)</b>
+              <span class="tag tag-seed">${routeStops.length}곳 · 총 ${routeKm}km · 차량 약 ${routeDriveMin}분${routeTotalM <= 6000 && routeStops.length ? ` (도보 ${routeWalkMin}분)` : ''}</span>
+              ${routeStops.length ? `<span class="tag ${routeVisitedCnt === routeStops.length ? 'tag-sbiz' : 'tag-corp'}">진행 ${routeVisitedCnt}/${routeStops.length} (${routeProgPct}%)</span>` : ''}
+              ${origin ? `<span class="tag tag-bid">🚩 ${esc(origin.label)} 출발${S.seedRouteReturn ? ' · 왕복' : ''}</span>` : ''}
             </div>
             <div style="display:flex;gap:5px;flex-wrap:wrap">
-              ${routeStops.length >= 2 ? `<button type="button" id="btnSeedRouteOpt" class="btn btn-primary btn-sm">🧭 최단동선 최적화</button>` : ''}
-              ${routeStops.length >= 1 ? `<button type="button" id="btnSeedRouteCopy" class="btn btn-emerald btn-sm">📋 동선 카톡복사</button>` : ''}
+              ${nextUnvisitedStop ? `<button type="button" id="btnSeedNextNav" class="btn btn-primary btn-sm">🧭 다음 방문지 길찾기</button>` : ''}
+              ${routeStops.length >= 2 ? `<button type="button" id="btnSeedRouteOpt" class="btn btn-emerald btn-sm">📍 현위치 최단최적화</button>` : ''}
+              <button type="button" id="btnSeedRouteAuto5" class="btn btn-sm" title="현재 조회 목록에서 미방문 상위 5곳 자동 담아 최단정렬">⚡ 상위 5곳 담기</button>
+              ${origin && routeStops.length >= 1 ? `<button type="button" id="btnSeedRouteReturn" class="toggle-pill ${S.seedRouteReturn ? 'on' : ''}" title="출발지 복귀 거리 포함 여부">🔁 ${S.seedRouteReturn ? '왕복 ON' : '편도'}</button>` : ''}
+              ${routeVisitedCnt > 0 ? `<button type="button" id="btnSeedRoutePrune" class="btn btn-sm">✅ 완료지 빼기 (${routeVisitedCnt})</button>` : ''}
+              ${routeStops.length >= 1 ? `<button type="button" id="btnSeedRouteCopy" class="btn btn-sm">📋 카톡복사</button>` : ''}
               ${routeStops.length >= 1 ? `<button type="button" id="btnSeedRouteClear" class="btn btn-sm">🗑️ 비우기</button>` : ''}
               <button type="button" id="btnSeedRouteClose" class="btn btn-sm">✕</button>
             </div>
           </div>
           ${routeStops.length ? `
-            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:6px">
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:6px">
               ${routeStops.map((st, idx) => {
-                const segM = idx > 0 ? Math.round(haversineM(routeStops[idx - 1].lat, routeStops[idx - 1].lon, st.lat, st.lon)) : 0;
-                const segTxt = idx > 0 ? (segM >= 1000 ? `+${(segM / 1000).toFixed(1)}km` : `+${segM}m`) : '출발';
-                const kUrl = `https://map.kakao.com/link/to/${encodeURIComponent(st.r[1])},${st.lat},${st.lon}`;
-                return `<div style="display:flex;align-items:center;gap:7px;padding:6px 8px;background:var(--surface);border:1px solid var(--border);border-radius:8px;font-size:11.5px">
-                  <span style="width:22px;height:22px;border-radius:50%;background:#059669;color:#fff;display:inline-flex;align-items:center;justify-content:center;font-weight:800;font-size:11px;flex-shrink:0">${idx + 1}</span>
+                const isVis = st.act?.st === 'visited';
+                const prevPt = idx > 0 ? routeStops[idx - 1] : origin;
+                const segM = prevPt ? Math.round(haversineM(prevPt.lat, prevPt.lon, st.lat, st.lon)) : 0;
+                const segTxt = idx === 0
+                  ? (origin ? `출발 → ${fmtDistShort(segM)}` : '1번 출발')
+                  : `+${fmtDistShort(segM)}`;
+                const kUrl = seedKakaoNavUrl(st.r[1], st.lat, st.lon, st.r[12], idx === 0 ? origin : { lat: routeStops[idx - 1].lat, lon: routeStops[idx - 1].lon, label: routeStops[idx - 1].r[1] });
+                return `<div style="display:flex;align-items:center;gap:6px;padding:6px 8px;background:var(--surface);border:1px solid ${isVis ? 'rgba(16,185,129,.55)' : 'var(--border)'};border-radius:8px;font-size:11.5px;${isVis ? 'opacity:.74' : ''}">
+                  <span style="width:22px;height:22px;border-radius:50%;background:${isVis ? '#10b981' : (st.r[3] === 3 ? '#dc2626' : '#2563eb')};color:#fff;display:inline-flex;align-items:center;justify-content:center;font-weight:800;font-size:11px;flex-shrink:0">${isVis ? '✓' : idx + 1}</span>
                   <div style="min-width:0;flex:1;cursor:pointer" data-rt-open="${st.i}">
-                    <div style="font-weight:800;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(st.r[1])}</div>
-                    <div style="font-size:10.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${segTxt} · ${esc(st.cat[1])} · ${esc(st.r[11])}</div>
+                    <div style="font-weight:800;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;${isVis ? 'text-decoration:line-through;color:var(--muted)' : ''}">${esc(st.r[1])}</div>
+                    <div style="font-size:10.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><b style="color:#059669">${segTxt}</b> · ${esc(st.cat[1])} · ${esc(st.r[11])}</div>
                   </div>
-                  <a href="${kUrl}" target="_blank" rel="noopener" class="btn btn-sm" style="padding:2px 6px;font-size:11px" title="길찾기">🚗</a>
-                  <button type="button" class="btn btn-sm" data-rt-del="${esc(st.r[0])}" style="padding:2px 6px;font-size:11px" title="동선에서 제거">✕</button>
+                  <button type="button" class="btn btn-sm" data-rt-visit="${esc(st.r[0])}" style="padding:2px 5px;font-size:11px" title="현장 방문완료 토글">${isVis ? '✅' : '☑️'}</button>
+                  <div style="display:flex;flex-direction:column;gap:1px">
+                    <button type="button" class="btn btn-sm" data-rt-up="${idx}" ${idx === 0 ? 'disabled' : ''} style="padding:0 4px;font-size:9px;line-height:1.2" title="순서 위로">▲</button>
+                    <button type="button" class="btn btn-sm" data-rt-dn="${idx}" ${idx === routeStops.length - 1 ? 'disabled' : ''} style="padding:0 4px;font-size:9px;line-height:1.2" title="순서 아래로">▼</button>
+                  </div>
+                  ${st.r[13] ? `<a href="tel:${esc(st.r[13])}" class="btn btn-sm" style="padding:2px 5px;font-size:11px" title="전화걸기 ${esc(st.r[13])}">📞</a>` : ''}
+                  <a href="${kUrl}" target="_blank" rel="noopener" class="btn btn-sm" data-rt-nav="${esc(st.r[0])}" style="padding:2px 5px;font-size:11px" title="카카오맵 출발→도착 길찾기">🚗</a>
+                  <button type="button" class="btn btn-sm" data-rt-del="${esc(st.r[0])}" style="padding:2px 5px;font-size:11px" title="동선에서 제거">✕</button>
                 </div>`;
               }).join('')}
             </div>
-          ` : '<div style="font-size:12px;color:var(--muted)">아래 리스트나 상세 드로어에서 <b>📌</b> 버튼을 눌러 오늘 방문할 신규인허가 사업장(최대 15곳)을 담아보세요. 최단 이동 동선으로 자동 정렬해 드립니다.</div>'}
+          ` : '<div style="font-size:12px;color:var(--muted)">상단 <b>📍 현위치 최단경로</b> 또는 <b>⚡ 상위 5곳 담기</b>를 누르거나, 지도를 클릭해 출발지 기준 최단 방문동선(최대 15곳)을 1초 만에 만들어 보세요!</div>'}
         </div>
       ` : ''}
 
@@ -11528,11 +11647,12 @@ function renderSeedmapTab() {
                     ? `<b style="color:${cMeta.color}">${esc(x.closeDt || '-')}</b><div style="font-size:10px;color:var(--muted)">폐업 D+${x.dClose}일</div>`
                     : `<b>${esc(permitDt || '-')}</b><div style="font-size:10px;color:var(--muted)">${x.dPermit <= 60 ? `D+${x.dPermit}` : `수정 ${esc(updtDt || '')}`}</div>`}</td>
                   <td style="white-space:nowrap">${areaPy > 0 ? `<b style="color:${isLarge ? '#d97706' : 'inherit'}">${fmtDec(areaPy, 1)}평</b>` : '<span style="color:var(--muted)">-</span>'}</td>
-                  <td style="white-space:nowrap">${actBadge(x.act)}${x.act?.memo ? `<div style="font-size:10px;color:var(--muted);max-width:110px;overflow:hidden;text-overflow:ellipsis">${esc(x.act.memo)}</div>` : ''}</td>
-                  <td style="max-width:210px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--muted)" title="${esc(addr)}"><b style="color:var(--text)">${esc(sgg || '')}</b> ${esc(addr)}</td>
+                  <td style="white-space:nowrap">${actBadge(x.act)}${x.act?.followUp ? `<div style="font-size:10px;color:#4f46e5;font-weight:700">📅 ${esc(x.act.followUp.slice(5))}</div>` : ''}${x.act?.memo ? `<div style="font-size:10px;color:var(--muted);max-width:110px;overflow:hidden;text-overflow:ellipsis">${esc(x.act.memo)}</div>` : ''}</td>
+                  <td style="max-width:220px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--muted)" title="${esc(addr)}">${x.distM !== null ? `<span style="display:inline-block;padding:0 5px;border-radius:4px;background:rgba(37,99,235,.12);color:#1d4ed8;font-size:10.5px;font-weight:800;margin-right:4px">${fmtDistShort(x.distM)}</span>` : ''}<b style="color:var(--text)">${esc(sgg || '')}</b> ${esc(addr)}</td>
                   <td style="white-space:nowrap">
                     <button type="button" class="btn btn-sm ${inRoute ? 'btn-emerald' : ''}" data-seed-route="${esc(id)}" style="padding:3px 6px;font-size:11px" title="오늘의 방문 동선 담기/빼기">📌</button>
                     <button type="button" class="btn btn-sm" data-seed-visit="${esc(id)}" style="padding:3px 6px;font-size:11px" title="원클릭 방문완료 토글">${x.act?.st === 'visited' ? '✅' : '☑️'}</button>
+                    ${tel ? `<a href="tel:${esc(tel)}" class="btn btn-sm" data-seed-tel style="padding:3px 6px;font-size:11px" title="전화걸기 ${esc(tel)}">📞</a>` : ''}
                     <button type="button" class="btn btn-sm" data-seed-nav="${x.i}" style="padding:3px 6px;font-size:11px" title="카카오맵 길찾기">🚗</button>
                   </td>
                 </tr>`;
@@ -11559,6 +11679,7 @@ function renderSeedmapTab() {
     S.seedMinPy = 0; S.seedAreaRange = ''; S.seedMinScore = 0;
     S.seedHasTel = false; S.seedOnlyCoord = false; S.seedHideVisited = false;
     S.seedAct = ''; S.seedExpertMode = 'balanced'; S.seedSort = 'score';
+    S.seedNearbyRad = 0; S.seedRouteReturn = false;
     S.seedViewportSync = false; S.seedInViewIds = null; S.seedPage = 1;
     if (window.innerWidth <= 820) S.seedFilterOpen = false;
     renderSeedmapTab();
@@ -11578,28 +11699,168 @@ function renderSeedmapTab() {
   $('btnSeedResetPills')?.addEventListener('click', resetSeedAll);
   $('btnSeedReset')?.addEventListener('click', resetSeedAll);
 
-  $('btnSeedTrendToggle')?.addEventListener('click', () => { S.seedTrendOpen = !S.seedTrendOpen; renderSeedmapTab(); });
-  $('btnSeedRouteToggle')?.addEventListener('click', () => { S.seedRouteOpen = !S.seedRouteOpen; renderSeedmapTab(); });
-  $('btnSeedRouteClose')?.addEventListener('click', () => { S.seedRouteOpen = false; renderSeedmapTab(); });
-  $('btnSeedRouteClear')?.addEventListener('click', () => { S.seedRouteIds = []; saveSeedRoute(); toast('방문 동선을 비웠습니다.'); renderSeedmapTab(); });
-  $('btnSeedRouteOpt')?.addEventListener('click', () => {
-    const origin = S.gpsPos ? [S.gpsPos.lat, S.gpsPos.lon] : null;
-    const opt = optimizeSeedRouteTsp(routeStops, origin);
+  const keepSeedView = () => {
+    if (S.seedLeafletMap) S._seedSavedView = { c: S.seedLeafletMap.getCenter(), z: S.seedLeafletMap.getZoom() };
+  };
+  const buildAutoShortestRoute = (orig, maxCount = 5, pool = null) => {
+    const srcPool = pool || filtered;
+    const unvis = srcPool.filter((x) => x.act?.st !== 'visited');
+    const cand = unvis.length ? unvis : srcPool;
+    if (!cand.length) { toast('현재 조건에 해당하는 사업장이 없습니다.'); return; }
+    const withCoord = cand.map((x) => {
+      const [la, lo] = (x.r[7] && x.r[8]) ? [x.r[7], x.r[8]] : scatterFromRid(x.r[9] >= 0 ? x.r[9] : 0, x.r[0], 0.012);
+      const dm = orig ? haversineM(orig.lat, orig.lon, la, lo) : 0;
+      return { ...x, lat: la, lon: lo, _dm: dm };
+    });
+    if (orig) withCoord.sort((a, b) => (a._dm - b._dm) || (b.score - a.score));
+    const picked = withCoord.slice(0, Math.min(15, maxCount));
+    const opt = optimizeSeedRouteTsp(picked, orig ? [orig.lat, orig.lon] : null, S.seedRouteReturn);
     S.seedRouteIds = opt.map((x) => x.r[0]);
+    S.seedRouteOpen = true;
+    S._seedFitRouteOnce = true;
     saveSeedRoute();
-    toast(`🧭 TSP 최단 동선 최적화 완료 (${opt.length}곳 정렬)`);
+    toast(`🚀 ${orig ? `${orig.label} 출발 ` : ''}최단 방문동선 ${opt.length}곳 자동 생성 완료!`);
     renderSeedmapTab();
+  };
+
+  $('btnSeedTrendToggle')?.addEventListener('click', () => { keepSeedView(); S.seedTrendOpen = !S.seedTrendOpen; renderSeedmapTab(); });
+  $('btnSeedRouteToggle')?.addEventListener('click', () => { keepSeedView(); S.seedRouteOpen = !S.seedRouteOpen; renderSeedmapTab(); });
+  $('btnSeedRouteClose')?.addEventListener('click', () => { keepSeedView(); S.seedRouteOpen = false; renderSeedmapTab(); });
+  $('btnSeedRouteClear')?.addEventListener('click', () => { keepSeedView(); S.seedRouteIds = []; saveSeedRoute(); toast('방문 동선을 비웠습니다.'); renderSeedmapTab(); });
+  $('btnSeedGpsRoute')?.addEventListener('click', () => {
+    acquireSeedGps((orig) => {
+      S.seedSort = 'dist';
+      if (routeStops.length >= 2) {
+        const opt = optimizeSeedRouteTsp(routeStops, [orig.lat, orig.lon], S.seedRouteReturn);
+        S.seedRouteIds = opt.map((x) => x.r[0]);
+        S.seedRouteOpen = true;
+        S._seedFitRouteOnce = true;
+        saveSeedRoute();
+        toast(`📍 ${orig.label} 출발 기존 동선 ${opt.length}곳 최단 재정렬 완료!`);
+        renderSeedmapTab();
+      } else {
+        buildAutoShortestRoute(orig, 5);
+      }
+    });
+  });
+  $('btnSeedQNear')?.addEventListener('click', () => {
+    if (S.seedSort === 'dist' && origin) {
+      S.seedSort = 'score';
+      S.seedPage = 1;
+      renderSeedmapTab();
+      return;
+    }
+    acquireSeedGps((orig) => {
+      S.seedSort = 'dist';
+      S.seedPage = 1;
+      toast(`📍 ${orig.label} 기준 가까운순으로 정렬했습니다.`);
+      renderSeedmapTab();
+    });
+  });
+  $('mainStage').querySelectorAll('[data-near-rad]').forEach((b) => b.addEventListener('click', () => {
+    S.seedNearbyRad = Number(b.dataset.nearRad) || 0;
+    S.seedPage = 1;
+    renderSeedmapTab();
+  }));
+  $('btnSeedAutoTop5')?.addEventListener('click', () => buildAutoShortestRoute(origin, 5));
+  $('btnSeedAutoTop10')?.addEventListener('click', () => buildAutoShortestRoute(origin, 10));
+  $('btnSeedOriginRefresh')?.addEventListener('click', () => {
+    acquireSeedGps((orig) => {
+      toast(`📍 ${orig.label} 갱신 완료!`);
+      renderSeedmapTab();
+    }, { forceRefresh: true });
+  });
+  $('btnSeedOriginClear')?.addEventListener('click', () => {
+    S.seedOrigin = null; S.seedNearbyRad = 0; S.seedRouteReturn = false;
+    if (S.seedSort === 'dist') S.seedSort = 'score';
+    toast('출발지 기준을 해제했습니다.');
+    renderSeedmapTab();
+  });
+  $('btnSeedNextNav')?.addEventListener('click', () => {
+    if (!nextUnvisitedStop) return;
+    const idx = routeStops.indexOf(nextUnvisitedStop);
+    const prevPt = idx > 0 ? { lat: routeStops[idx - 1].lat, lon: routeStops[idx - 1].lon, label: routeStops[idx - 1].r[1] } : origin;
+    saveSeedAct(nextUnvisitedStop.r[0], { navCnt: (S.seedActs[nextUnvisitedStop.r[0]]?.navCnt || 0) + 1 });
+    window.open(seedKakaoNavUrl(nextUnvisitedStop.r[1], nextUnvisitedStop.lat, nextUnvisitedStop.lon, nextUnvisitedStop.r[12], prevPt), '_blank', 'noopener');
+    toast(`🧭 ${idx + 1}번 미방문지 [${nextUnvisitedStop.r[1]}] 길찾기를 열었습니다.`);
+  });
+  $('btnSeedRouteAuto5')?.addEventListener('click', () => buildAutoShortestRoute(origin, 5));
+  $('btnSeedRouteReturn')?.addEventListener('click', () => {
+    keepSeedView();
+    S.seedRouteReturn = !S.seedRouteReturn;
+    if (origin && routeStops.length >= 2) {
+      const opt = optimizeSeedRouteTsp(routeStops, [origin.lat, origin.lon], S.seedRouteReturn);
+      S.seedRouteIds = opt.map((x) => x.r[0]);
+      saveSeedRoute();
+    }
+    toast(S.seedRouteReturn ? '🔁 출발지 복귀(왕복) 포함 최단동선 ON' : '➡️ 편도 최단동선 모드');
+    renderSeedmapTab();
+  });
+  $('btnSeedRoutePrune')?.addEventListener('click', () => {
+    keepSeedView();
+    const before = S.seedRouteIds.length;
+    S.seedRouteIds = S.seedRouteIds.filter((id) => S.seedActs[id]?.st !== 'visited');
+    saveSeedRoute();
+    toast(`✅ 방문완료 ${before - S.seedRouteIds.length}곳을 동선에서 정리했습니다.`);
+    renderSeedmapTab();
+  });
+  $('btnSeedRouteOpt')?.addEventListener('click', () => {
+    const runOpt = (orig) => {
+      const opt = optimizeSeedRouteTsp(routeStops, orig ? [orig.lat, orig.lon] : null, S.seedRouteReturn);
+      S.seedRouteIds = opt.map((x) => x.r[0]);
+      S._seedFitRouteOnce = true;
+      saveSeedRoute();
+      toast(`🧭 ${orig ? `${orig.label} 출발 ` : ''}TSP 최단 동선 최적화 완료 (${opt.length}곳)`);
+      renderSeedmapTab();
+    };
+    if (origin) runOpt(origin);
+    else acquireSeedGps((orig) => runOpt(orig));
   });
   $('btnSeedRouteCopy')?.addEventListener('click', () => {
     const lines = [
       `[넥서스원 PRO 씨드맵 방문 동선 · ${getTodayKstIso()}]`,
-      `총 ${routeStops.length}곳 · 예상 이동 약 ${routeKm}km (차량 약 ${routeDriveMin}분)`,
-      ...routeStops.map((st, idx) => `${idx + 1}. ${st.r[1]} (${st.cat[1]}${st.r[6] > 0 ? ` · ${st.r[6]}평` : ''}) — ${st.r[12]}${st.r[13] ? ` / ${st.r[13]}` : ''}`),
+      `${origin ? `🚩 출발: ${origin.label} · ` : ''}총 ${routeStops.length}곳 · 약 ${routeKm}km (차량 약 ${routeDriveMin}분${routeTotalM <= 6000 ? ` / 도보 ${routeWalkMin}분` : ''})${S.seedRouteReturn ? ' [왕복]' : ''}`,
+      ...routeStops.map((st, idx) => {
+        const prev = idx > 0 ? routeStops[idx - 1] : origin;
+        const dm = prev ? fmtDistShort(haversineM(prev.lat, prev.lon, st.lat, st.lon)) : '';
+        const visTag = st.act?.st === 'visited' ? '[완료] ' : '';
+        return `${idx + 1}. ${visTag}${st.r[1]} (${st.cat[1]}${st.r[6] > 0 ? ` · ${st.r[6]}평` : ''}${dm ? ` · ${idx === 0 ? '출발→' : '+'}${dm}` : ''}) — ${st.r[12]}${st.r[13] ? ` / ${st.r[13]}` : ''}\n   🚗 ${seedKakaoNavUrl(st.r[1], st.lat, st.lon, st.r[12], null)}`;
+      }),
     ];
-    navigator.clipboard?.writeText(lines.join('\n')).then(() => toast('📋 방문 동선이 클립보드에 복사되었습니다!')).catch(() => toast('복사 실패'));
+    navigator.clipboard?.writeText(lines.join('\n')).then(() => toast('📋 출발지·거리·길찾기 링크 포함 동선 복사 완료!')).catch(() => toast('복사 실패'));
   });
   $('mainStage').querySelectorAll('[data-rt-open]').forEach((el) => el.addEventListener('click', () => openSeedDrawer(Number(el.dataset.rtOpen))));
-  $('mainStage').querySelectorAll('[data-rt-del]').forEach((el) => el.addEventListener('click', () => { toggleSeedRoute(el.dataset.rtDel); renderSeedmapTab(); }));
+  $('mainStage').querySelectorAll('[data-rt-del]').forEach((el) => el.addEventListener('click', () => { keepSeedView(); toggleSeedRoute(el.dataset.rtDel); renderSeedmapTab(); }));
+  $('mainStage').querySelectorAll('[data-rt-visit]').forEach((el) => el.addEventListener('click', () => {
+    keepSeedView();
+    const id = el.dataset.rtVisit;
+    const cur = S.seedActs[id]?.st === 'visited';
+    saveSeedAct(id, { st: cur ? '' : 'visited' });
+    toast(cur ? '방문완료 해제' : '✅ 방문완료 처리 (다음 목적지 자동 안내)');
+    renderSeedmapTab();
+  }));
+  $('mainStage').querySelectorAll('[data-rt-up]').forEach((el) => el.addEventListener('click', () => {
+    const i = Number(el.dataset.rtUp);
+    if (i > 0 && i < S.seedRouteIds.length) {
+      keepSeedView();
+      [S.seedRouteIds[i - 1], S.seedRouteIds[i]] = [S.seedRouteIds[i], S.seedRouteIds[i - 1]];
+      saveSeedRoute();
+      renderSeedmapTab();
+    }
+  }));
+  $('mainStage').querySelectorAll('[data-rt-dn]').forEach((el) => el.addEventListener('click', () => {
+    const i = Number(el.dataset.rtDn);
+    if (i >= 0 && i < S.seedRouteIds.length - 1) {
+      keepSeedView();
+      [S.seedRouteIds[i], S.seedRouteIds[i + 1]] = [S.seedRouteIds[i + 1], S.seedRouteIds[i]];
+      saveSeedRoute();
+      renderSeedmapTab();
+    }
+  }));
+  $('mainStage').querySelectorAll('[data-rt-nav]').forEach((el) => el.addEventListener('click', () => {
+    const id = el.dataset.rtNav;
+    saveSeedAct(id, { navCnt: (S.seedActs[id]?.navCnt || 0) + 1 });
+  }));
 
   $('btnSeedCopyBrief')?.addEventListener('click', () => {
     const top5 = filtered.slice(0, 5);
@@ -11744,6 +12005,7 @@ function renderSeedmapTab() {
       else if (k === 'hasTel') S.seedHasTel = false;
       else if (k === 'onlyCoord') S.seedOnlyCoord = false;
       else if (k === 'hideVis') S.seedHideVisited = false;
+      else if (k === 'nearRad') S.seedNearbyRad = 0;
       else if (k === 'act') S.seedAct = '';
       else if (k === 'expert') S.seedExpertMode = 'balanced';
       else if (k === 'vp') { S.seedViewportSync = false; S.seedInViewIds = null; }
@@ -11778,7 +12040,14 @@ function renderSeedmapTab() {
   $('fSeedMinScore')?.addEventListener('change', (e) => { S.seedMinScore = Number(e.target.value) || 0; S.seedPage = 1; renderSeedmapTab(); });
   $('fSeedAct')?.addEventListener('change', (e) => { S.seedAct = e.target.value; S.seedPage = 1; renderSeedmapTab(); });
   $('fSeedExpert')?.addEventListener('change', (e) => { S.seedExpertMode = e.target.value; S.seedPage = 1; renderSeedmapTab(); });
-  $('fSeedSort')?.addEventListener('change', (e) => { S.seedSort = e.target.value; S.seedPage = 1; renderSeedmapTab(); });
+  $('fSeedSort')?.addEventListener('change', (e) => {
+    const val = e.target.value;
+    if (val === 'dist' && !origin) {
+      acquireSeedGps(() => { S.seedSort = 'dist'; S.seedPage = 1; renderSeedmapTab(); });
+      return;
+    }
+    S.seedSort = val; S.seedPage = 1; renderSeedmapTab();
+  });
 
   $('btnSeedCsv')?.addEventListener('click', () => {
     downloadCsv(
@@ -11797,13 +12066,14 @@ function renderSeedmapTab() {
 
   $('mainStage').querySelectorAll('tr[data-seed-idx]').forEach((tr) => {
     tr.addEventListener('click', (e) => {
-      if (e.target.closest('button')) return;
+      if (e.target.closest('button') || e.target.closest('a')) return;
       openSeedDrawer(Number(tr.dataset.seedIdx));
     });
   });
   $('mainStage').querySelectorAll('[data-seed-route]').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
+      keepSeedView();
       const added = toggleSeedRoute(btn.dataset.seedRoute);
       toast(added ? `📌 방문 동선에 추가 (${S.seedRouteIds.length}곳)` : '방문 동선에서 제거했습니다.');
       renderSeedmapTab();
@@ -11812,6 +12082,7 @@ function renderSeedmapTab() {
   $('mainStage').querySelectorAll('[data-seed-visit]').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
+      keepSeedView();
       const id = btn.dataset.seedVisit;
       const cur = S.seedActs[id]?.st === 'visited';
       saveSeedAct(id, { st: cur ? '' : 'visited' });
@@ -11826,11 +12097,7 @@ function renderSeedmapTab() {
       const r = rows[idx];
       if (!r) return;
       saveSeedAct(r[0], { navCnt: (S.seedActs[r[0]]?.navCnt || 0) + 1 });
-      const la = r[7], lo = r[8];
-      const url = (la && lo)
-        ? `https://map.kakao.com/link/to/${encodeURIComponent(r[1])},${la},${lo}`
-        : `https://map.kakao.com/link/search/${encodeURIComponent(`${r[1]} ${r[12]}`)}`;
-      window.open(url, '_blank', 'noopener');
+      window.open(seedKakaoNavUrl(r[1], r[7], r[8], r[12], origin), '_blank', 'noopener');
     });
   });
 
@@ -11916,25 +12183,56 @@ function renderSeedmapTab() {
 
   const drawSeedRouteLayer = (fitRoute = false) => {
     S.seedLeafletRoute.clearLayers();
-    if (!routeStops.length) return;
+    const fitPts = [];
+    if (origin) {
+      fitPts.push([origin.lat, origin.lon]);
+      const oIcon = L.divIcon({
+        className: '',
+        html: '<div style="padding:2px 7px;border-radius:999px;background:#1d4ed8;color:#fff;border:2px solid #fff;box-shadow:0 2px 8px rgba(29,78,216,.55);font-weight:900;font-size:10.5px;white-space:nowrap;transform:translate(-50%,-50%)">🚩 출발</div>',
+        iconSize: [0, 0], iconAnchor: [0, 0],
+      });
+      L.marker([origin.lat, origin.lon], { icon: oIcon, zIndexOffset: 2600 })
+        .bindTooltip(`<b>🚩 ${esc(origin.label)}</b> (${origin.lat.toFixed(4)}, ${origin.lon.toFixed(4)})`, { direction: 'top' })
+        .addTo(S.seedLeafletRoute);
+    }
+    if (!routeStops.length) {
+      if (fitRoute && fitPts.length) S.seedLeafletMap.setView(fitPts[0], 14);
+      return;
+    }
     const pts = routeStops.map((st) => [st.lat, st.lon]);
+    fitPts.push(...pts);
+    if (origin && pts.length >= 1) {
+      L.polyline([[origin.lat, origin.lon], pts[0]], {
+        color: '#2563eb', weight: 3.5, opacity: 0.9, dashArray: '5 6', interactive: false,
+      }).addTo(S.seedLeafletRoute);
+    }
     if (pts.length >= 2) {
       L.polyline(pts, {
-        color: '#059669', weight: 3.5, opacity: 0.88, dashArray: '7 6', interactive: false,
+        color: '#059669', weight: 3.8, opacity: 0.9, dashArray: '8 5', interactive: false,
+      }).addTo(S.seedLeafletRoute);
+    }
+    if (origin && S.seedRouteReturn && pts.length >= 1) {
+      L.polyline([pts[pts.length - 1], [origin.lat, origin.lon]], {
+        color: '#64748b', weight: 2.5, opacity: 0.7, dashArray: '4 6', interactive: false,
       }).addTo(S.seedLeafletRoute);
     }
     routeStops.forEach((st, idx) => {
+      const isVis = st.act?.st === 'visited';
+      const pinBg = isVis ? '#10b981' : (st.r[3] === 3 ? '#dc2626' : '#059669');
       const icon = L.divIcon({
         className: '',
-        html: `<div style="width:24px;height:24px;border-radius:50%;background:#059669;color:#fff;border:2.5px solid #fff;box-shadow:0 2px 6px rgba(5,150,105,.5);display:flex;align-items:center;justify-content:center;font-weight:800;font-size:11.5px">${idx + 1}</div>`,
-        iconSize: [24, 24], iconAnchor: [12, 12],
+        html: `<div style="width:25px;height:25px;border-radius:50%;background:${pinBg};color:#fff;border:2.5px solid #fff;box-shadow:0 2px 6px rgba(5,150,105,.55);display:flex;align-items:center;justify-content:center;font-weight:900;font-size:11.5px">${isVis ? '✓' : idx + 1}</div>`,
+        iconSize: [25, 25], iconAnchor: [12, 12],
       });
-      const mk = L.marker([st.lat, st.lon], { icon, zIndexOffset: 2200 });
-      mk.bindTooltip(`<b>${idx + 1}번 방문지 · ${esc(st.r[1])}</b> (${esc(st.cat[1])} · ${st.score}점)`, { direction: 'top' });
+      const prevPt = idx > 0 ? routeStops[idx - 1] : origin;
+      const segTxt = prevPt ? ` · ${idx === 0 ? '출발→' : '+'}${fmtDistShort(haversineM(prevPt.lat, prevPt.lon, st.lat, st.lon))}` : '';
+      const mk = L.marker([st.lat, st.lon], { icon, zIndexOffset: 2300 });
+      mk.bindTooltip(`<b>${idx + 1}번 방문지${isVis ? ' (완료)' : ''} · ${esc(st.r[1])}</b>${segTxt} (${esc(st.cat[1])} · ${st.score}점)`, { direction: 'top' });
       mk.on('click', (ev) => { S._justClickedSeedMk = true; L.DomEvent.stopPropagation(ev); openSeedDrawer(st.i); });
       mk.addTo(S.seedLeafletRoute);
     });
-    if (fitRoute && pts.length) S.seedLeafletMap.fitBounds(pts, { maxZoom: 14, padding: [36, 36] });
+    if (fitRoute && fitPts.length >= 2) S.seedLeafletMap.fitBounds(fitPts, { maxZoom: 15, padding: [38, 38] });
+    else if (fitRoute && fitPts.length === 1) S.seedLeafletMap.setView(fitPts[0], 14);
   };
 
   const drawSeedMarkers = (fit = true) => {
@@ -12035,8 +12333,10 @@ function renderSeedmapTab() {
         mk.addTo(S.seedLeafletLayer);
       }
     }
-    drawSeedRouteLayer(false);
-    if (fit && !savedView && bounds.length) S.seedLeafletMap.fitBounds(bounds, { maxZoom: 13, padding: [24, 24] });
+    const wantFitRoute = Boolean(S._seedFitRouteOnce);
+    S._seedFitRouteOnce = false;
+    drawSeedRouteLayer(wantFitRoute);
+    if (!wantFitRoute && fit && !savedView && bounds.length) S.seedLeafletMap.fitBounds(bounds, { maxZoom: 13, padding: [24, 24] });
   };
 
   const runSeedCatchment = async (lat, lon, label = '선택 지점') => {
@@ -12064,21 +12364,37 @@ function renderSeedmapTab() {
       box.innerHTML = `
         <div class="catch-panel">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
-            <div><b style="font-size:13.5px">🎯 ${esc(label)} 반경 ${rad >= 1000 ? `${rad / 1000}km` : `${rad}m`} 신규인허가 진단</b></div>
-            <div style="display:flex;gap:5px">
+            <div><b style="font-size:13.5px">🎯 ${esc(label)} 반경 ${rad >= 1000 ? `${rad / 1000}km` : `${rad}m`} 인허가·공실 진단</b></div>
+            <div style="display:flex;gap:5px;flex-wrap:wrap">
+              ${hits.length ? `<button type="button" class="btn btn-emerald btn-sm" id="btnSeedCatchRoute">🚀 여기 출발 최단경로 (TOP ${Math.min(5, hits.length)})</button>` : ''}
+              <button type="button" class="btn btn-primary btn-sm" id="btnSeedCatchOrigin">🚩 출발지 지정</button>
               <a class="btn btn-sm" href="https://map.kakao.com/link/roadview/${lat},${lon}" target="_blank" rel="noopener">🧭 로드뷰</a>
               <button type="button" class="btn btn-sm" id="btnSeedCatchClose">✕</button>
             </div>
           </div>
           <div class="catch-grid">
-            <div class="catch-kpi"><span>반경 내 신규인허가</span><b>${fmt(hits.length)}건</b></div>
+            <div class="catch-kpi"><span>반경 내 조회건수</span><b>${fmt(hits.length)}건</b></div>
             <div class="catch-kpi"><span>🔥 7일내 초동선점</span><b style="color:#dc2626">${fmt(hotH)}건</b></div>
             <div class="catch-kpi"><span>🏢 100평+ 대형</span><b style="color:#d97706">${fmt(largeH)}건</b></div>
             <div class="catch-kpi"><span>평균 AI 점수</span><b style="color:#059669">${hits.length ? Math.round(hits.reduce((a, b) => a + b.score, 0) / hits.length) : 0}점</b></div>
           </div>
-          ${top5.length ? `<div style="margin-top:8px;font-size:11.5px"><b>선점 우선 TOP 5:</b> ${top5.map((x) => `<button type="button" class="toggle-pill" data-sc-open="${x.i}" style="margin:2px">${esc(x.r[1])} (${x.score}점 · ${x.distM}m)</button>`).join('')}</div>` : '<div style="margin-top:6px;font-size:11.5px;color:var(--muted)">반경 내 신규인허가가 없습니다. 반경을 넓혀보세요.</div>'}
+          ${top5.length ? `<div style="margin-top:8px;font-size:11.5px"><b>선점 우선 TOP 5:</b> ${top5.map((x) => `<button type="button" class="toggle-pill" data-sc-open="${x.i}" style="margin:2px">${esc(x.r[1])} (${x.score}점 · ${fmtDistShort(x.distM)})</button>`).join('')}</div>` : '<div style="margin-top:6px;font-size:11.5px;color:var(--muted)">반경 내 조건에 맞는 사업장이 없습니다. 반경을 넓혀보세요.</div>'}
         </div>`;
       $('btnSeedCatchClose')?.addEventListener('click', () => { S.seedLeafletCatch.clearLayers(); box.innerHTML = ''; });
+      $('btnSeedCatchOrigin')?.addEventListener('click', () => {
+        S.seedOrigin = { lat, lon, label: label || '선택 지점', isGps: label.includes('현위치') };
+        S.seedSort = 'dist';
+        S.seedPage = 1;
+        captureSeedView();
+        toast(`🚩 [${S.seedOrigin.label}] 출발지 지정 & 가까운순 정렬 완료!`);
+        renderSeedmapTab();
+      });
+      $('btnSeedCatchRoute')?.addEventListener('click', () => {
+        const orig = { lat, lon, label: label || '선택 지점', isGps: label.includes('현위치') };
+        S.seedOrigin = orig;
+        S.seedSort = 'dist';
+        buildAutoShortestRoute(orig, 5, hits);
+      });
       box.querySelectorAll('[data-sc-open]').forEach((el) => el.addEventListener('click', () => openSeedDrawer(Number(el.dataset.scOpen))));
     }
   };
@@ -12122,7 +12438,10 @@ function renderSeedmapTab() {
   });
 
   const locateSeedGps = () => {
-    locateGpsOnDomainMap(S.seedLeafletMap, S.seedLeafletGps, 14, (la, lo) => runSeedCatchment(la, lo, '📍 내 현위치'));
+    locateGpsOnDomainMap(S.seedLeafletMap, S.seedLeafletGps, 14, (la, lo) => {
+      S.seedOrigin = { lat: la, lon: lo, label: '📍 내 현위치', isGps: true };
+      runSeedCatchment(la, lo, '📍 내 현위치');
+    });
   };
 
   $('hudSeedGps')?.addEventListener('click', locateSeedGps);
@@ -12194,16 +12513,15 @@ function openSeedDrawer(idx) {
   const cat = sdData.cats?.[catIdx] || ['', '기타', 0, 8];
   const grp = sdData.groups?.[cat[2]] || '';
   const reg = S.fusionByRid.get(rid);
-  const act = S.seedActs[id] || { st: '', memo: '', navCnt: 0, updatedAt: '' };
+  const act = S.seedActs[id] || { st: '', memo: '', followUp: '', navCnt: 0, updatedAt: '' };
   const dPermit = seedDaysAgo(permitDt);
   const score = computeSeedExpertScore(r, cat, dPermit, S.seedExpertMode);
   const expertMeta = SEED_EXPERT_MODES[S.seedExpertMode] || SEED_EXPERT_MODES.balanced;
   const inRoute = S.seedRouteIds.includes(id);
   const p = BIZ_PERSONAS[S.opts.bizPersona] || BIZ_PERSONAS.security;
   const areaM2 = areaPy > 0 ? Math.round(areaPy * 3.3058) : 0;
-  const kakaoUrl = (lat && lon)
-    ? `https://map.kakao.com/link/to/${encodeURIComponent(nm)},${lat},${lon}`
-    : `https://map.kakao.com/link/search/${encodeURIComponent(`${nm} ${addr}`)}`;
+  const curOrigin = getSeedOrigin();
+  const kakaoUrl = seedKakaoNavUrl(nm, lat, lon, addr, curOrigin);
   const naverUrl = `https://map.naver.com/p/search/${encodeURIComponent(`${nm} ${sgg || ''}`)}`;
 
   // 5-Domain Cross-Match against Corporate Analytics (120,028 corps)
@@ -12278,23 +12596,31 @@ function openSeedDrawer(idx) {
       </div>
 
       <div class="domain-box" style="border-color:rgba(16,185,129,.4);background:rgba(16,185,129,.04)">
-        <div style="font-weight:800;font-size:12.5px;margin-bottom:8px">📝 현장 활동 상태 · 방문결과 기록</div>
-        <div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:8px" id="seedActBtns">
+        <div style="font-weight:800;font-size:12.5px;margin-bottom:8px">📝 현장 활동 상태 · 빠른 메모 · 재방문 일정</div>
+        <div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:7px" id="seedActBtns">
           ${[['', '미방문'], ['visited', '✅ 방문완료'], ['consult', '📞 상담중'], ['star', '⭐ 관심업체']].map(([k, lb]) => `
             <button type="button" class="toggle-pill ${act.st === k ? 'on-emerald' : ''}" data-set-sact="${k}">${lb}</button>
           `).join('')}
         </div>
+        <div style="display:flex;gap:4px;flex-wrap:wrap;margin-bottom:7px" id="seedQuickMemoChips">
+          <span style="font-size:10.5px;color:var(--muted);align-self:center">⚡ 빠른메모:</span>
+          ${SEED_QUICK_MEMOS.map((qm) => `<button type="button" class="toggle-pill" data-qmemo="${esc(qm)}" style="padding:2px 7px;font-size:10.5px">${esc(qm)}</button>`).join('')}
+        </div>
         <textarea id="seedMemoInput" class="input" rows="3" style="width:100%;font-size:12px;padding:8px" placeholder="현장 방문결과, 담당자 연락처, 견적·재방문 예정일 등을 입력하세요">${esc(act.memo || '')}</textarea>
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px">
-          <span style="font-size:11px;color:var(--muted)">${act.updatedAt ? `최근 저장: ${esc(act.updatedAt)}` : '기기 로컬 스토리지에 안전 저장됩니다.'}</span>
-          <button id="btnSeedSaveMemo" type="button" class="btn btn-emerald btn-sm">💾 활동·메모 저장</button>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px">
+          <label style="font-size:11px;color:var(--muted);display:inline-flex;align-items:center;gap:5px">📅 재방문 예정일:
+            <input id="seedFollowUpInput" class="input" type="date" value="${esc(act.followUp || '')}" style="padding:4px 7px;font-size:11.5px;width:auto" />
+          </label>
+          <span style="font-size:11px;color:var(--muted)">${act.updatedAt ? `최근 저장: ${esc(act.updatedAt)}` : '기기 로컬에 안전 저장'}</span>
+          <button id="btnSeedSaveMemo" type="button" class="btn btn-emerald btn-sm" style="margin-left:auto">💾 활동·메모 저장</button>
         </div>
       </div>
 
       <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:12px">
-        <a id="dwSeedKakao" class="btn btn-sm" href="${kakaoUrl}" target="_blank" rel="noopener">🚗 카카오맵 길찾기</a>
+        <a id="dwSeedKakao" class="btn btn-sm" href="${kakaoUrl}" target="_blank" rel="noopener">🚗 ${curOrigin ? '출발→도착 카카오길찾기' : '카카오맵 길찾기'}</a>
         <a id="dwSeedNaver" class="btn btn-sm" href="${naverUrl}" target="_blank" rel="noopener">🟢 네이버지도</a>
         ${lat && lon ? `<a class="btn btn-sm" href="https://map.kakao.com/link/roadview/${lat},${lon}" target="_blank" rel="noopener">🧭 로드뷰</a>` : ''}
+        <button id="dwSeedCopyAddr" type="button" class="btn btn-sm">📋 주소 복사</button>
       </div>
     `,
     foot: `
@@ -12311,11 +12637,31 @@ function openSeedDrawer(idx) {
           $('seedActBtns').querySelectorAll('[data-set-sact]').forEach((x) => x.classList.toggle('on-emerald', x.dataset.setSact === selSt));
         });
       });
+      $('seedQuickMemoChips')?.querySelectorAll('[data-qmemo]').forEach((b) => {
+        b.addEventListener('click', () => {
+          const inp = $('seedMemoInput');
+          if (!inp) return;
+          const tag = b.dataset.qmemo;
+          const curVal = inp.value.trim();
+          if (!curVal.includes(tag)) inp.value = curVal ? `${curVal} · ${tag}` : tag;
+          if (!selSt && (tag === '견적요청' || tag === '관심높음')) {
+            selSt = 'consult';
+            $('seedActBtns')?.querySelectorAll('[data-set-sact]').forEach((x) => x.classList.toggle('on-emerald', x.dataset.setSact === selSt));
+          }
+        });
+      });
       $('btnSeedSaveMemo')?.addEventListener('click', () => {
         const memo = ($('seedMemoInput')?.value || '').trim();
-        saveSeedAct(id, { st: selSt, memo });
-        toast('💾 씨드맵 현장 활동·방문결과를 저장했습니다.');
-        if (S.tab === 'seedmap') renderSeedmapTab();
+        const followUp = ($('seedFollowUpInput')?.value || '').trim();
+        saveSeedAct(id, { st: selSt, memo, followUp });
+        toast('💾 씨드맵 현장 활동·메모·재방문 일정을 저장했습니다.');
+        if (S.tab === 'seedmap') {
+          if (S.seedLeafletMap) S._seedSavedView = { c: S.seedLeafletMap.getCenter(), z: S.seedLeafletMap.getZoom() };
+          renderSeedmapTab();
+        }
+      });
+      $('dwSeedCopyAddr')?.addEventListener('click', () => {
+        navigator.clipboard?.writeText(addr || nm).then(() => toast('📋 도로명/지번 주소가 복사되었습니다!')).catch(() => toast('복사 실패'));
       });
       $('dwSeedOpenCorp')?.addEventListener('click', () => { openCorpDrawer(matchedCorpIdx); });
       $('dwSeedSearchCorp')?.addEventListener('click', () => {

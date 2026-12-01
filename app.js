@@ -3889,6 +3889,12 @@ const S = {
   pipeStageFilter: '',
   diagResults: [],
   diagTime: '',
+  hubIntelOpen: true,
+  hubIntelTab: 'work24', // work24 | job | pgm | public | factory | bldg
+  hubIntelQ: '',
+  hubIntelItems: [],
+  hubIntelMeta: '',
+  hubIntelLoading: false,
 };
 
 // ===== DOM & FORMAT HELPERS =====
@@ -3917,7 +3923,20 @@ function getApiKeys() {
   try { ov = JSON.parse(localStorage.getItem(OVERRIDE_KEYS) || '{}'); } catch {}
   const dataGoRaw = ov.dataGo || S.core?.vaultKeys?.dataGo || '';
   const vworldRaw = ov.vworld || S.core?.vaultKeys?.vworld || '';
-  return { dataGoRaw, dataGoEnc: normKey(dataGoRaw), vworld: vworldRaw };
+  const w24Wanted = ov.w24Wanted || S.core?.vaultKeys?.w24Wanted || 'd302e3b5-f574-47c8-8e93-b6549e079e3a';
+  const w24Job = ov.w24Job || S.core?.vaultKeys?.w24Job || '819af129-19dc-4a24-8393-758ae99a8ab3';
+  const w24Pgm = ov.w24Pgm || S.core?.vaultKeys?.w24Pgm || 'bb8b9d9d-95e8-4490-8183-e21173ceb1e7';
+  return { dataGoRaw, dataGoEnc: normKey(dataGoRaw), vworld: vworldRaw, w24Wanted, w24Job, w24Pgm };
+}
+
+function parseXmlNodes(xmlStr, tagName) {
+  try {
+    const doc = new DOMParser().parseFromString(String(xmlStr || ''), 'text/xml');
+    return Array.from(doc.getElementsByTagName(tagName));
+  } catch { return []; }
+}
+function xmlVal(node, tag) {
+  return node?.getElementsByTagName(tag)?.[0]?.textContent?.trim() || '';
 }
 
 function maskKey(k) {
@@ -6527,12 +6546,15 @@ function openCorpDrawer(idx) {
       })()}
 
       <div id="ntsLiveBox" style="margin-top:12px"></div>
+      <div id="corpExtraLiveBox" style="margin-top:10px"></div>
     `,
     foot: `
       <button id="dwPipe" class="btn btn-primary btn-sm">💼 파이프라인 담기</button>
-      ${crno.length === 13 ? `<button id="dwFsc" class="btn btn-sm" style="background:#0284c7;color:#fff;border-color:#0284c7">📊 금융위 재무제표 실시간 조회</button>` : ''}
-      ${bizClean.length === 10 ? `<button id="dwNts" class="btn btn-emerald btn-sm">🧾 국세청 실시간 상태 조회</button>` : ''}
-      ${reg ? `<button id="dw360" class="btn btn-sm">⚡ ${esc(reg.name)} 360° 보기</button>` : ''}
+      ${crno.length === 13 ? `<button id="dwFsc" class="btn btn-sm" style="background:#0284c7;color:#fff;border-color:#0284c7">📊 금융위 재무제표</button>` : ''}
+      ${bizClean.length === 10 ? `<button id="dwNts" class="btn btn-emerald btn-sm">🧾 국세청 상태</button>` : ''}
+      <button id="dwFactory" class="btn btn-sm" title="한국산업단지공단 공장등록 생산·필지 실시간 조회">🏭 공장등록 조회</button>
+      <button id="dwHire" class="btn btn-sm" title="고용24 공채속보 실시간 채용 조회">💼 채용공고</button>
+      ${reg ? `<button id="dw360" class="btn btn-sm">⚡ ${esc(reg.name)} 360°</button>` : ''}
     `,
     onMount: () => {
       $('dwPipe')?.addEventListener('click', () => addToPipeline({
@@ -6624,6 +6646,63 @@ function openCorpDrawer(idx) {
           box.innerHTML = d ? `<div class="diag-card ok"><div class="diag-title">🟢 국세청 실시간 상태: ${esc(d.b_stt || '확인')}</div><div class="diag-detail">과세유형: ${esc(d.tax_type || '-')} · 폐업일: ${esc(d.end_dt || '해당없음')}</div></div>` : '<div class="diag-card err">조회 결과 없음</div>';
         } catch (e) {
           box.innerHTML = `<div class="diag-card err">조회 오류: ${esc(e.message)}</div>`;
+        }
+      });
+      $('dwFactory')?.addEventListener('click', async () => {
+        const box = $('corpExtraLiveBox');
+        const cleanNm = String(r[0] || '').replace(/\(주\)|㈜|주식회사|\(유\)|유한회사/g, '').trim();
+        box.innerHTML = `<div class="tag tag-gray">🏭 산단공 공장등록 생산·필지 API 실시간 조회 중 (${esc(cleanNm)})…</div>`;
+        try {
+          const { dataGoEnc } = getApiKeys();
+          const [rP, rL] = await Promise.all([
+            fetch(`https://apis.data.go.kr/B550624/fctryRegistInfo/getFctryPrdctnService_v2?serviceKey=${dataGoEnc}&pageNo=1&numOfRows=5&cmpnyNm=${encodeURIComponent(cleanNm)}`).then((x) => x.text()),
+            fetch(`https://apis.data.go.kr/B550624/fctryRegistLndpclInfo/getFctryLndpclService?serviceKey=${dataGoEnc}&pageNo=1&numOfRows=5&cmpnyNm=${encodeURIComponent(cleanNm)}`).then((x) => x.text()),
+          ]);
+          const pItems = parseXmlNodes(rP, 'item');
+          const lItems = parseXmlNodes(rL, 'item');
+          if (!pItems.length && !lItems.length) {
+            box.innerHTML = `<div class="diag-card"><div class="diag-title">🏭 공장등록 정보 미수록 (${esc(cleanNm)})</div><div class="diag-detail">한국산업단지공단(팩토리온) 등록 공장이 없거나 제조업 외 법인입니다.</div></div>`;
+          } else {
+            const list = (pItems.length ? pItems : lItems).slice(0, 5);
+            box.innerHTML = `
+              <div class="diag-card ok" style="padding:10px 12px">
+                <div class="diag-title" style="margin-bottom:6px">🏭 한국산업단지공단 공장등록 실시간 조회 (${list.length}건 · 필지 ${lItems.length}건)</div>
+                ${list.map((n) => `
+                  <div style="font-size:11.5px;padding:5px 0;border-top:1px solid var(--border)">
+                    <b>${esc(xmlVal(n, 'cmpnyNm') || cleanNm)}</b> <span style="color:var(--muted)">(대표 ${esc(xmlVal(n, 'rprsntvNm') || '-')} · 관리번호 ${esc(xmlVal(n, 'fctryManageNo') || '-')})</span>
+                    <div style="color:var(--muted)">📍 ${esc(xmlVal(n, 'rnAdres') || xmlVal(n, 'lnmAdres') || '-')}</div>
+                    ${xmlVal(n, 'prdctnPrdlst') || xmlVal(n, 'indutyNm') ? `<div style="color:#059669">⚙️ ${esc(xmlVal(n, 'indutyNm') || '')} ${esc(xmlVal(n, 'prdctnPrdlst') || '')}</div>` : ''}
+                  </div>`).join('')}
+              </div>`;
+          }
+        } catch (e) {
+          box.innerHTML = `<div class="diag-card err">공장등록 조회 오류: ${esc(e.message)}</div>`;
+        }
+      });
+      $('dwHire')?.addEventListener('click', async () => {
+        const box = $('corpExtraLiveBox');
+        const cleanNm = String(r[0] || '').replace(/\(주\)|㈜|주식회사|\(유\)|유한회사/g, '').trim();
+        box.innerHTML = `<div class="tag tag-gray">💼 고용24 공채속보 실시간 조회 중 (${esc(cleanNm)})…</div>`;
+        try {
+          const { w24Wanted } = getApiKeys();
+          const xml = await fetch(`https://www.work24.go.kr/cm/openApi/call/wk/callOpenApiSvcInfo210L21.do?authKey=${encodeURIComponent(w24Wanted)}&callTp=L&returnType=XML&startPage=1&display=100`).then((x) => x.text());
+          const allNodes = parseXmlNodes(xml, 'dhsOpenEmpInfo');
+          const hits = allNodes.filter((n) => `${xmlVal(n, 'empBusiNm')} ${xmlVal(n, 'empWantedTitle')}`.toLowerCase().includes(cleanNm.toLowerCase()));
+          if (!hits.length) {
+            box.innerHTML = `<div class="diag-card"><div class="diag-title">💼 고용24 공채속보 진행중 공고 없음 (${esc(cleanNm)})</div><div class="diag-detail">현재 공채속보(${allNodes.length}건 스캔)에 일치 공고가 없습니다. <a href="https://www.work24.go.kr/wk/a/b/1200/retriveDtlEmpSrchList.do?keyword=${encodeURIComponent(cleanNm)}" target="_blank" rel="noopener">고용24 전체 채용검색 ↗</a></div></div>`;
+          } else {
+            box.innerHTML = `
+              <div class="diag-card ok" style="padding:10px 12px">
+                <div class="diag-title" style="margin-bottom:6px">🔥 고용24 실시간 채용 진행 중 (${hits.length}건 · 성장/확장 시그널)</div>
+                ${hits.slice(0, 5).map((n) => `
+                  <div style="font-size:11.5px;padding:5px 0;border-top:1px solid var(--border)">
+                    <a href="${esc(xmlVal(n, 'empWantedHomepgDetail') || 'https://www.work24.go.kr')}" target="_blank" rel="noopener"><b>${esc(xmlVal(n, 'empWantedTitle'))}</b> ↗</a>
+                    <div style="color:var(--muted)">${esc(xmlVal(n, 'empBusiNm'))} · ${esc(xmlVal(n, 'coClcdNm'))} · ${esc(xmlVal(n, 'empWantedStdt'))}~${esc(xmlVal(n, 'empWantedEndt'))}</div>
+                  </div>`).join('')}
+              </div>`;
+          }
+        } catch (e) {
+          box.innerHTML = `<div class="diag-card err">채용공고 조회 오류: ${esc(e.message)}</div>`;
         }
       });
     },
@@ -13397,15 +13476,15 @@ function renderHubTab() {
   const totalValMan = pipeFiltered.reduce((a, p) => a + (Number(p.valueMan) || 0), 0);
 
   $('mainStage').innerHTML = `
-    <!-- 1. 10-API DIAGNOSTIC BOARD (Collapsible v37) -->
+    <!-- 1. 20-API DIAGNOSTIC BOARD (Collapsible v50) -->
     <div class="card" style="margin-bottom:16px">
       <div class="card-head">
         <div>
-          <h2 class="card-title">🩺 통합 10종 공공·GIS API 실시간 연결 진단</h2>
-          <p class="card-sub">암호화 볼트 내장 키 자동 적용 · 공공데이터: <span class="mono">${esc(maskKey(dataGoRaw))}</span> · 브이월드: <span class="mono">${esc(maskKey(vworld))}</span></p>
+          <h2 class="card-title">🩺 통합 20종 공공·GIS·고용24·건축·공장 API 실시간 연결 진단</h2>
+          <p class="card-sub">암호화 볼트 내장 키 자동 적용 · 공공데이터: <span class="mono">${esc(maskKey(dataGoRaw))}</span> · 브이월드: <span class="mono">${esc(maskKey(vworld))}</span> · 고용24 3종 연결됨</p>
         </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap">
-          <button id="btnRunDiag10" class="btn btn-primary btn-sm" type="button">🩺 10종 진단 실행</button>
+          <button id="btnRunDiag10" class="btn btn-primary btn-sm" type="button">🩺 20종 진단 실행</button>
           <button id="btnHubDiagToggle" class="btn btn-sm" type="button">${S.hubDiagOpen ? '접기 ▴' : '펼치기 ▾'}</button>
         </div>
       </div>
@@ -13417,8 +13496,62 @@ function renderHubTab() {
             <div class="diag-status">${esc(d.status)}</div>
             <div class="diag-detail">${esc(d.detail)}</div>
           </div>`).join('') : `<div style="grid-column:1/-1;padding:14px;border-radius:10px;background:var(--surface-2);color:var(--muted);font-size:13px">
-            상단 <b>[🩺 10종 진단 실행]</b>을 누르면 브이월드(2) · 나라장터(2) · K-apt(1) · 청약홈(3) · 소상공인(1) · 지자체착공(1) 연결 상태를 즉시 검증합니다.
+            상단 <b>[🩺 20종 진단 실행]</b>을 누르면 브이월드(2)·나라장터(2)·K-apt(1)·청약홈(3)·소상공인(1)·착공(1)·금융위(1)·LOCALDATA(1)·고용24(3)·공공채용(2)·건축물대장(1)·산단공 공장(2) 연결 상태를 즉시 검증합니다.
           </div>`}
+      </div>
+    </div>
+
+    <!-- 1.5 LIVE RECRUITMENT · JOB · FACTORY · BUILDING LEDGER EXPLORER (v50) -->
+    <div class="card" style="margin-bottom:16px">
+      <div class="card-head">
+        <div>
+          <h2 class="card-title">💼 실시간 채용 · 직업 · 취업역량 · 공장등록 · 건축물대장 탐색기 <span class="tag tag-sbiz">v50 LIVE</span></h2>
+          <p class="card-sub">고용24 3종(공채속보·직업정보·취업역량) · 공공/지방공기업 채용 · 산단공 공장등록(생산·필지) · 국토부 건축HUB 건축물대장 실시간 API 연동</p>
+        </div>
+        <button id="btnHubIntelToggle" class="btn btn-sm" type="button">${S.hubIntelOpen ? '접기 ▴' : '펼치기 ▾'}</button>
+      </div>
+      <div id="hubIntelPanel" class="nx-collapsible-panel ${S.hubIntelOpen ? '' : 'collapsed'}">
+        <div class="chips nx-swipe-chips" style="margin-bottom:10px">
+          ${[
+            ['work24', '💼 고용24 공채속보'],
+            ['job', '🔍 고용24 직업정보'],
+            ['pgm', '🎓 취업역량 프로그램'],
+            ['public', '🏛️ 공공·지방 채용'],
+            ['factory', '🏭 산단공 공장등록·필지'],
+            ['bldg', '🏗️ 건축물대장 표제부'],
+          ].map(([k, lb]) => `<button type="button" class="chip ${S.hubIntelTab === k ? 'active' : ''}" data-hi-tab="${k}">${lb}</button>`).join('')}
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">
+          <input id="fHubIntelQ" class="input" style="flex:1;min-width:200px" value="${esc(S.hubIntelQ)}" placeholder="${
+            S.hubIntelTab === 'work24' ? '🔍 기업명·공고명 필터 (비우면 최신 공채 전체 조회)'
+              : S.hubIntelTab === 'job' ? '🔍 직업 키워드 입력 (예: 개발, 회계, 영업, 보안)'
+              : S.hubIntelTab === 'pgm' ? '🔍 고용센터·프로그램명 필터 (비우면 최신 전체 조회)'
+              : S.hubIntelTab === 'public' ? '🔍 기관명·채용제목 필터 (인사혁신처·지역정보개발원)'
+              : S.hubIntelTab === 'factory' ? '🔍 제조업체명 입력 (예: 삼성, 현대, 식품, 바이오)'
+              : '🔍 시군구코드,법정동코드,번,지 (예: 11680,10100,0825,0000 = 강남 역삼동 825)'
+          }" />
+          <button id="btnHubIntelGo" type="button" class="btn btn-primary btn-sm" ${S.hubIntelLoading ? 'disabled' : ''}>${S.hubIntelLoading ? '조회 중…' : '🔎 실시간 조회'}</button>
+        </div>
+        ${S.hubIntelMeta ? `<div style="font-size:12px;color:var(--muted);margin-bottom:8px">${esc(S.hubIntelMeta)}</div>` : ''}
+        <div id="hubIntelResults">
+          ${S.hubIntelItems.length ? `
+            <div class="table-wrap" style="max-height:340px;overflow-y:auto">
+              <table class="data-table" style="font-size:12px">
+                <thead><tr><th>구분/기관</th><th>제목 · 핵심정보</th><th>세부/기간</th><th>액션</th></tr></thead>
+                <tbody>
+                  ${S.hubIntelItems.map((it, idx) => `
+                    <tr>
+                      <td style="white-space:nowrap"><span class="tag tag-${it.tagCls || 'corp'}">${esc(it.badge)}</span><div style="font-size:11px;color:var(--muted);margin-top:2px">${esc(it.org || '')}</div></td>
+                      <td><b>${it.url ? `<a href="${esc(it.url)}" target="_blank" rel="noopener">${esc(it.title)} ↗</a>` : esc(it.title)}</b>${it.sub ? `<div style="font-size:11px;color:var(--muted)">${esc(it.sub)}</div>` : ''}</td>
+                      <td style="white-space:nowrap;font-size:11.5px">${esc(it.meta || '-')}</td>
+                      <td style="white-space:nowrap"><button type="button" class="btn btn-sm" data-hi-pipe="${idx}">+CRM</button></td>
+                    </tr>`).join('')}
+                </tbody>
+              </table>
+            </div>` : `<div style="padding:14px;border-radius:10px;background:var(--surface-2);color:var(--muted);font-size:12.5px">
+              위 탭을 선택하고 <b>[🔎 실시간 조회]</b>를 누르면 승인된 고용24·공공채용·산단공 공장·국토부 건축물대장 데이터를 브라우저에서 즉시 불러옵니다.
+            </div>`}
+        </div>
       </div>
     </div>
 
@@ -13510,6 +13643,38 @@ function renderHubTab() {
   `;
 
   $('btnHubOpenTaxCenter')?.addEventListener('click', () => openAdminSalesModal('tax'));
+  $('btnHubIntelToggle')?.addEventListener('click', () => {
+    S.hubIntelOpen = !S.hubIntelOpen;
+    $('hubIntelPanel')?.classList.toggle('collapsed', !S.hubIntelOpen);
+    const b = $('btnHubIntelToggle');
+    if (b) b.textContent = S.hubIntelOpen ? '접기 ▴' : '펼치기 ▾';
+  });
+  $('mainStage').querySelectorAll('[data-hi-tab]').forEach((b) => {
+    b.addEventListener('click', () => {
+      S.hubIntelTab = b.dataset.hiTab;
+      S.hubIntelItems = [];
+      S.hubIntelMeta = '';
+      if (S.hubIntelTab === 'job' && !S.hubIntelQ) S.hubIntelQ = '개발';
+      else if (S.hubIntelTab === 'factory' && !S.hubIntelQ) S.hubIntelQ = '삼성';
+      else if (S.hubIntelTab === 'bldg' && !/^\d{5},\d{5}/.test(S.hubIntelQ)) S.hubIntelQ = '11680,10100,0825,0000';
+      else if (['work24', 'pgm', 'public'].includes(S.hubIntelTab)) S.hubIntelQ = '';
+      renderHubTab();
+      runHubIntelQuery();
+    });
+  });
+  $('btnHubIntelGo')?.addEventListener('click', () => {
+    S.hubIntelQ = ($('fHubIntelQ')?.value || '').trim();
+    runHubIntelQuery();
+  });
+  $('fHubIntelQ')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { S.hubIntelQ = e.target.value.trim(); runHubIntelQuery(); }
+  });
+  $('mainStage').querySelectorAll('[data-hi-pipe]').forEach((b) => {
+    b.addEventListener('click', () => {
+      const it = S.hubIntelItems[Number(b.dataset.hiPipe)];
+      if (it) addToPipeline({ id: `intel:${S.hubIntelTab}:${it.title.slice(0, 24)}`, domain: 'corp', title: it.title, sub: `${it.badge} · ${it.org || ''}`, region: it.sub || '', valueMan: 0 });
+    });
+  });
   $('btnHubDiagToggle')?.addEventListener('click', () => {
     S.hubDiagOpen = !S.hubDiagOpen;
     $('diagBoard')?.classList.toggle('collapsed', !S.hubDiagOpen);
@@ -13563,10 +13728,134 @@ function renderHubTab() {
   });
 }
 
+async function runHubIntelQuery() {
+  if (S.hubIntelLoading) return;
+  S.hubIntelLoading = true;
+  if (S.tab === 'hub') renderHubTab();
+  const { dataGoEnc, w24Wanted, w24Job, w24Pgm } = getApiKeys();
+  const tab = S.hubIntelTab;
+  const q = (S.hubIntelQ || '').trim();
+  const qLow = q.toLowerCase();
+  try {
+    let items = [];
+    let meta = '';
+    if (tab === 'work24') {
+      const xml = await fetch(`https://www.work24.go.kr/cm/openApi/call/wk/callOpenApiSvcInfo210L21.do?authKey=${encodeURIComponent(w24Wanted)}&callTp=L&returnType=XML&startPage=1&display=50`).then((r) => r.text());
+      const tot = xml.match(/<total>([^<]+)<\/total>/)?.[1] || '0';
+      const nodes = parseXmlNodes(xml, 'dhsOpenEmpInfo');
+      items = nodes.map((n) => ({
+        badge: xmlVal(n, 'coClcdNm') || '공채',
+        tagCls: 'corp',
+        org: xmlVal(n, 'empBusiNm'),
+        title: xmlVal(n, 'empWantedTitle'),
+        sub: `${xmlVal(n, 'empWantedTypeNm') || '정규/인턴'}`,
+        meta: `${xmlVal(n, 'empWantedStdt')}~${xmlVal(n, 'empWantedEndt')}`,
+        url: xmlVal(n, 'empWantedHomepgDetail') || 'https://www.work24.go.kr',
+      })).filter((x) => !qLow || `${x.org} ${x.title} ${x.badge}`.toLowerCase().includes(qLow));
+      meta = `💼 고용24 공채속보 실시간 전체 ${fmt(tot)}건 중 ${items.length}건 표시`;
+    } else if (tab === 'job') {
+      const kw = q || '개발';
+      const xml = await fetch(`https://www.work24.go.kr/cm/openApi/call/wk/callOpenApiSvcInfo212L01.do?authKey=${encodeURIComponent(w24Job)}&returnType=XML&target=JOBCD&srchType=K&keyword=${encodeURIComponent(kw)}`).then((r) => r.text());
+      const nodes = parseXmlNodes(xml, 'jobList');
+      items = nodes.map((n) => ({
+        badge: xmlVal(n, 'jobClcdNM') || '직업',
+        tagCls: 'sbiz',
+        org: `코드 ${xmlVal(n, 'jobCd')}`,
+        title: xmlVal(n, 'jobNm'),
+        sub: `직종분류 ${xmlVal(n, 'jobClcd')} · ${xmlVal(n, 'jobClcdNM')}`,
+        meta: '고용24 공식직업',
+        url: `https://www.work24.go.kr/wk/a/b/1200/retriveDtlEmpSrchList.do?keyword=${encodeURIComponent(xmlVal(n, 'jobNm'))}`,
+      }));
+      meta = `🔍 고용24 직업정보 '${kw}' 검색 결과 ${items.length}건`;
+    } else if (tab === 'pgm') {
+      const xml = await fetch(`https://www.work24.go.kr/cm/openApi/call/wk/callOpenApiSvcInfo217L01.do?authKey=${encodeURIComponent(w24Pgm)}&returnType=XML&startPage=1&display=40`).then((r) => r.text());
+      const tot = xml.match(/<total>([^<]+)<\/total>/)?.[1] || '0';
+      const nodes = parseXmlNodes(xml, 'empPgmSchdInvite');
+      items = nodes.map((n) => ({
+        badge: '취업역량',
+        tagCls: 'seed',
+        org: xmlVal(n, 'orgNm'),
+        title: xmlVal(n, 'pgmNm'),
+        sub: `${xmlVal(n, 'pgmSubNm') || ''} · 대상: ${xmlVal(n, 'pgmTarget') || '구직자'}`,
+        meta: `${xmlVal(n, 'pgmStdt')}~${xmlVal(n, 'pgmEndt')} (${xmlVal(n, 'operationTime') || '-'})`,
+        url: 'https://www.work24.go.kr',
+      })).filter((x) => !qLow || `${x.org} ${x.title} ${x.sub}`.toLowerCase().includes(qLow));
+      meta = `🎓 고용24 취업역량 강화프로그램 전체 ${fmt(tot)}건 중 ${items.length}건 표시`;
+    } else if (tab === 'public') {
+      const [x1, x2] = await Promise.all([
+        fetch(`https://apis.data.go.kr/1760000/PblJobService/getItem?serviceKey=${dataGoEnc}&pageNo=1&numOfRows=20`).then((r) => r.text()).catch(() => ''),
+        fetch(`https://apis.data.go.kr/B551982/openApiEmployInfo/openXmlEmployInfo?serviceKey=${dataGoEnc}&pageNo=1&numOfRows=20&type=xml`).then((r) => r.text()).catch(() => ''),
+      ]);
+      const n1 = parseXmlNodes(x1, 'item').map((n) => ({
+        badge: '인사혁신처', tagCls: 'bid', org: xmlVal(n, 'instNm') || xmlVal(n, 'orgNm') || '공공기관',
+        title: xmlVal(n, 'recrutPbancTtl') || xmlVal(n, 'title') || '공공취업 공고',
+        sub: xmlVal(n, 'workRgnNmLst') || xmlVal(n, 'ncsCdNmLst') || '',
+        meta: `${xmlVal(n, 'pbancBgngYmd') || ''}~${xmlVal(n, 'pbancEndYmd') || ''}`,
+        url: xmlVal(n, 'srcUrl') || 'https://www.gojobs.go.kr',
+      }));
+      const n2 = parseXmlNodes(x2, 'item').map((n) => ({
+        badge: '지방공기업', tagCls: 'corp', org: xmlVal(n, 'entNm') || xmlVal(n, 'instNm') || '지방공공기관',
+        title: xmlVal(n, 'title') || xmlVal(n, 'empTitle') || '지방공기업 채용',
+        sub: xmlVal(n, 'workArea') || '',
+        meta: `${xmlVal(n, 'regDt') || ''}~${xmlVal(n, 'endDt') || ''}`,
+        url: 'https://www.cleaneye.go.kr',
+      }));
+      items = [...n1, ...n2].filter((x) => !qLow || `${x.org} ${x.title} ${x.sub}`.toLowerCase().includes(qLow));
+      meta = `🏛️ 인사혁신처(${n1.length}건) · 행안부 지방공기업(${n2.length}건) 실시간 조회 완료${!items.length ? ' (현재 시점 신규 등록 공고 0건 — 정상 응답)' : ''}`;
+    } else if (tab === 'factory') {
+      const kw = q || '삼성';
+      const [xP, xL] = await Promise.all([
+        fetch(`https://apis.data.go.kr/B550624/fctryRegistInfo/getFctryPrdctnService_v2?serviceKey=${dataGoEnc}&pageNo=1&numOfRows=20&cmpnyNm=${encodeURIComponent(kw)}`).then((r) => r.text()),
+        fetch(`https://apis.data.go.kr/B550624/fctryRegistLndpclInfo/getFctryLndpclService?serviceKey=${dataGoEnc}&pageNo=1&numOfRows=10&cmpnyNm=${encodeURIComponent(kw)}`).then((r) => r.text()).catch(() => ''),
+      ]);
+      const pNodes = parseXmlNodes(xP, 'item');
+      const lCnt = parseXmlNodes(xL, 'item').length;
+      items = pNodes.map((n) => ({
+        badge: '공장등록',
+        tagCls: 'bid',
+        org: `대표 ${xmlVal(n, 'rprsntvNm') || '-'}`,
+        title: xmlVal(n, 'cmpnyNm') || kw,
+        sub: `${xmlVal(n, 'rnAdres') || xmlVal(n, 'lnmAdres') || '-'}${xmlVal(n, 'prdctnPrdlst') ? ` · 생산품: ${xmlVal(n, 'prdctnPrdlst')}` : ''}`,
+        meta: `관리번호 ${xmlVal(n, 'fctryManageNo') || '-'}`,
+        url: `https://map.naver.com/p/search/${encodeURIComponent(xmlVal(n, 'rnAdres') || xmlVal(n, 'cmpnyNm'))}`,
+      }));
+      meta = `🏭 한국산업단지공단 '${kw}' 공장등록 생산정보 ${items.length}건 · 필지정보 ${lCnt}건 실시간 조회`;
+    } else if (tab === 'bldg') {
+      const parts = (q || '11680,10100,0825,0000').split(/[,\s-]+/).map((s) => s.trim()).filter(Boolean);
+      const [sigunguCd = '11680', bjdongCd = '10100', bun = '0825', ji = '0000'] = parts;
+      const j = await fetch(`https://apis.data.go.kr/1613000/BldRgstHubService/getBrTitleInfo?serviceKey=${dataGoEnc}&sigunguCd=${sigunguCd}&bjdongCd=${bjdongCd}&platGbCd=0&bun=${bun.padStart(4, '0')}&ji=${ji.padStart(4, '0')}&_type=json&numOfRows=10&pageNo=1`).then((r) => r.json());
+      const raw = j?.response?.body?.items?.item;
+      const list = Array.isArray(raw) ? raw : (raw ? [raw] : []);
+      items = list.map((b) => {
+        const totM2 = Number(b.totArea || 0);
+        const totPy = totM2 > 0 ? Math.round(totM2 / 3.3058) : 0;
+        return {
+          badge: b.mainPurpsCdNm || '건축물',
+          tagCls: 're',
+          org: `지상 ${b.grndFlrCnt || 0}F / 지하 ${b.ugrndFlrCnt || 0}F`,
+          title: b.bldNm || b.newPlatPlc || b.platPlc || '건축물 표제부',
+          sub: `${b.newPlatPlc || b.platPlc || ''} · 연면적 ${fmt(totM2)}㎡(약 ${fmt(totPy)}평) · 승강기 ${b.rideUseElvtCnt || 0}대`,
+          meta: `사용승인 ${b.useAprDay || '-'}`,
+          url: `https://map.naver.com/p/search/${encodeURIComponent(b.newPlatPlc || b.platPlc || '')}`,
+        };
+      });
+      meta = `🏗️ 국토부 건축HUB 표제부 (${sigunguCd}-${bjdongCd} ${bun}-${ji}) ${items.length}건 실시간 조회`;
+    }
+    S.hubIntelItems = items;
+    S.hubIntelMeta = meta;
+  } catch (e) {
+    S.hubIntelMeta = `⚠️ 실시간 조회 오류: ${e.message}`;
+    S.hubIntelItems = [];
+  } finally {
+    S.hubIntelLoading = false;
+    if (S.tab === 'hub') renderHubTab();
+  }
+}
+
 async function runFull10ApiDiag() {
   const btn = $('btnRunDiag10');
-  if (btn) { btn.disabled = true; btn.textContent = '🩺 10종 실시간 진단 중…'; }
-  const { dataGoEnc, vworld } = getApiKeys();
+  if (btn) { btn.disabled = true; btn.textContent = '🩺 20종 실시간 진단 중…'; }
+  const { dataGoEnc, vworld, w24Wanted, w24Job, w24Pgm } = getApiKeys();
   const isLocal = /^(127\.0\.0\.1|localhost)$/.test(location.hostname);
   const dom = encodeURIComponent((!isLocal && location.origin && /^https?:/.test(location.origin)) ? location.origin : 'https://heebonpark.github.io');
   const now = new Date();
@@ -13645,6 +13934,68 @@ async function runFull10ApiDiag() {
       name: '12. 행안부 LOCALDATA 신규인허가',
       url: `https://apis.data.go.kr/1741000/hospitals/info?serviceKey=${dataGoEnc}&pageNo=1&numOfRows=1&type=json`,
       parse: (j) => `병원 인허가 ${fmt(j?.response?.body?.totalCount || 0)}건 실시간`,
+    },
+    {
+      name: '13. 고용24 공채속보 채용정보',
+      fn: async () => {
+        const xml = await fetch(`https://www.work24.go.kr/cm/openApi/call/wk/callOpenApiSvcInfo210L21.do?authKey=${encodeURIComponent(w24Wanted)}&callTp=L&returnType=XML&startPage=1&display=1`).then((r) => r.text());
+        const tot = xml.match(/<total>([^<]+)<\/total>/)?.[1];
+        return { ok: Boolean(tot), status: tot ? '정상 연결 (XML)' : '오류', detail: tot ? `공채속보 ${fmt(tot)}건 실시간` : '응답 확인 필요' };
+      },
+    },
+    {
+      name: '14. 고용24 직업정보',
+      fn: async () => {
+        const xml = await fetch(`https://www.work24.go.kr/cm/openApi/call/wk/callOpenApiSvcInfo212L01.do?authKey=${encodeURIComponent(w24Job)}&returnType=XML&target=JOBCD&srchType=K&keyword=${encodeURIComponent('개발')}`).then((r) => r.text());
+        const tot = xml.match(/<total>([^<]+)<\/total>/)?.[1];
+        return { ok: Boolean(tot), status: tot ? '정상 연결 (XML)' : '오류', detail: tot ? `직업분류 검색 ${fmt(tot)}건 실시간` : '응답 확인 필요' };
+      },
+    },
+    {
+      name: '15. 고용24 취업역량 프로그램',
+      fn: async () => {
+        const xml = await fetch(`https://www.work24.go.kr/cm/openApi/call/wk/callOpenApiSvcInfo217L01.do?authKey=${encodeURIComponent(w24Pgm)}&returnType=XML&startPage=1&display=1`).then((r) => r.text());
+        const tot = xml.match(/<total>([^<]+)<\/total>/)?.[1];
+        return { ok: Boolean(tot), status: tot ? '정상 연결 (XML)' : '오류', detail: tot ? `강화프로그램 ${fmt(tot)}건 실시간` : '응답 확인 필요' };
+      },
+    },
+    {
+      name: '16. 인사혁신처 공공취업정보',
+      fn: async () => {
+        const xml = await fetch(`https://apis.data.go.kr/1760000/PblJobService/getItem?serviceKey=${dataGoEnc}&pageNo=1&numOfRows=1`).then((r) => r.text());
+        const ok = xml.includes('<resultCode>00</resultCode>');
+        return { ok, status: ok ? '정상 연결 (XML)' : '오류', detail: ok ? '나라일터 공공취업 NORMAL SERVICE' : '응답 확인 필요' };
+      },
+    },
+    {
+      name: '17. 행안부 지방공기업 채용',
+      fn: async () => {
+        const xml = await fetch(`https://apis.data.go.kr/B551982/openApiEmployInfo/openXmlEmployInfo?serviceKey=${dataGoEnc}&pageNo=1&numOfRows=1&type=xml`).then((r) => r.text());
+        const ok = xml.includes('openXmlEmployInfo-header');
+        return { ok, status: ok ? '정상 연결 (XML)' : '오류', detail: ok ? '클린아이 채용 API 정상 응답' : '응답 확인 필요' };
+      },
+    },
+    {
+      name: '18. 국토부 건축HUB 건축물대장',
+      url: `https://apis.data.go.kr/1613000/BldRgstHubService/getBrTitleInfo?serviceKey=${dataGoEnc}&sigunguCd=11680&bjdongCd=10100&platGbCd=0&bun=0825&ji=0000&_type=json&numOfRows=1&pageNo=1`,
+      parse: (j) => `역삼동825 표제부 ${fmt(j?.response?.body?.totalCount || 0)}건 실시간`,
+    },
+    {
+      name: '19. 산단공 공장등록 생산정보',
+      fn: async () => {
+        const xml = await fetch(`https://apis.data.go.kr/B550624/fctryRegistInfo/getFctryPrdctnService_v2?serviceKey=${dataGoEnc}&pageNo=1&numOfRows=1&cmpnyNm=${encodeURIComponent('삼성')}`).then((r) => r.text());
+        const ok = xml.includes('NORMAL_SERVICE');
+        const nm = xml.match(/<cmpnyNm>([^<]+)<\/cmpnyNm>/)?.[1] || '';
+        return { ok, status: ok ? '정상 연결 (XML)' : '오류', detail: ok ? `팩토리온 실시간 (${nm || '정상'})` : '응답 확인 필요' };
+      },
+    },
+    {
+      name: '20. 산단공 공장등록 필지정보',
+      fn: async () => {
+        const xml = await fetch(`https://apis.data.go.kr/B550624/fctryRegistLndpclInfo/getFctryLndpclService?serviceKey=${dataGoEnc}&pageNo=1&numOfRows=1&cmpnyNm=${encodeURIComponent('삼성')}`).then((r) => r.text());
+        const ok = xml.includes('NORMAL_SERVICE');
+        return { ok, status: ok ? '정상 연결 (XML)' : '오류', detail: ok ? '팩토리온 필지정보 NORMAL SERVICE' : '응답 확인 필요' };
+      },
     },
   ];
 

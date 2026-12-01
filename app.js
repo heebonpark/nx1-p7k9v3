@@ -4137,6 +4137,48 @@ function jsonp(url, timeoutMs = 8000) {
   });
 }
 
+function safeDestroyLeafletMap(map) {
+  if (!map) return null;
+  try { map.stop?.(); } catch {}
+  try { map.off?.(); } catch {}
+  try { map.remove?.(); } catch {}
+  return null;
+}
+
+async function fetchBuildingLedgerByPnu(pnu) {
+  const clean = String(pnu || '').replace(/\D/g, '');
+  if (clean.length !== 19) return [];
+  const sigunguCd = clean.slice(0, 5);
+  const bjdongCd = clean.slice(5, 10);
+  const platGbCd = clean[10] === '2' ? '1' : '0';
+  const bun = clean.slice(11, 15);
+  const ji = clean.slice(15, 19);
+  const { dataGoEnc } = getApiKeys();
+  const url = `https://apis.data.go.kr/1613000/BldRgstHubService/getBrTitleInfo?serviceKey=${dataGoEnc}&sigunguCd=${sigunguCd}&bjdongCd=${bjdongCd}&platGbCd=${platGbCd}&bun=${bun}&ji=${ji}&_type=json&numOfRows=5&pageNo=1`;
+  const j = await fetch(url).then((r) => r.json());
+  const raw = j?.response?.body?.items?.item;
+  return Array.isArray(raw) ? raw : (raw ? [raw] : []);
+}
+
+function renderBldgLedgerCards(list, label = '') {
+  if (!list.length) {
+    return `<div class="diag-card"><div class="diag-title">🏗️ 건축물대장 표제부 미수록${label ? ` (${esc(label)})` : ''}</div><div class="diag-detail">해당 필지의 건축물대장 표제부 정보가 없거나 집합/미등재 지번입니다.</div></div>`;
+  }
+  return `
+    <div class="diag-card ok" style="padding:10px 12px">
+      <div class="diag-title" style="margin-bottom:6px">🏗️ 국토부 건축HUB 건축물대장 실시간 조회 (${list.length}건)</div>
+      ${list.slice(0, 4).map((b) => {
+        const totM2 = Number(b.totArea || 0);
+        const totPy = totM2 > 0 ? Math.round(totM2 / 3.3058) : 0;
+        const park = (Number(b.indrAutoUtcnt || 0) + Number(b.oudrAutoUtcnt || 0) + Number(b.indrMechUtcnt || 0) + Number(b.oudrMechUtcnt || 0));
+        return `<div style="font-size:11.5px;padding:5px 0;border-top:1px solid var(--border)">
+          <b>${esc(b.bldNm || b.newPlatPlc || b.platPlc || '건축물')}</b> <span class="tag tag-re" style="font-size:10px">${esc(b.mainPurpsCdNm || '건축물')}</span>
+          <div style="color:var(--muted);margin-top:2px">지상 ${b.grndFlrCnt || 0}F / 지하 ${b.ugrndFlrCnt || 0}F · 연면적 ${fmt(totM2)}㎡(약 ${fmt(totPy)}평) · 승강기 ${b.rideUseElvtCnt || 0}대${park > 0 ? ` · 주차 ${park}대` : ''} · 사용승인 ${esc(b.useAprDay || '-')}</div>
+        </div>`;
+      }).join('')}
+    </div>`;
+}
+
 async function queryVworldPoint(lon, lat) {
   const { vworld } = getApiKeys();
   if (!vworld) throw new Error('브이월드 키가 없습니다.');
@@ -4798,30 +4840,25 @@ function renderCurrentTab() {
       S.gpsWatching = false;
     }
     if (S.leafletMap) {
-      S.leafletMap.remove();
-      S.leafletMap = null;
+      S.leafletMap = safeDestroyLeafletMap(S.leafletMap);
       S.leafletLayer = null;
       S.leafletGpsLayer = null;
     }
   }
   if (S.tab !== 'bid' && S.bidLeafletMap) {
-    S.bidLeafletMap.remove();
-    S.bidLeafletMap = null;
+    S.bidLeafletMap = safeDestroyLeafletMap(S.bidLeafletMap);
     S.bidLeafletLayer = null;
   }
   if (S.tab !== 'corp' && S.corpLeafletMap) {
-    S.corpLeafletMap.remove();
-    S.corpLeafletMap = null;
+    S.corpLeafletMap = safeDestroyLeafletMap(S.corpLeafletMap);
     S.corpLeafletLayer = null;
   }
   if (S.tab !== 'realestate' && S.reLeafletMap) {
-    S.reLeafletMap.remove();
-    S.reLeafletMap = null;
+    S.reLeafletMap = safeDestroyLeafletMap(S.reLeafletMap);
     S.reLeafletLayer = null;
   }
   if (S.tab !== 'seedmap' && S.seedLeafletMap) {
-    S.seedLeafletMap.remove();
-    S.seedLeafletMap = null;
+    S.seedLeafletMap = safeDestroyLeafletMap(S.seedLeafletMap);
     S.seedLeafletLayer = null;
   }
   if (S.tab === 'overview') renderOverview();
@@ -6211,7 +6248,7 @@ function renderCorpTab() {
 function initCorpLeaflet(filtered, corpTypes, inds) {
   const el = $('corpMap');
   if (!el || typeof L === 'undefined') return;
-  if (S.corpLeafletMap) { S.corpLeafletMap.remove(); S.corpLeafletMap = null; }
+  S.corpLeafletMap = safeDestroyLeafletMap(S.corpLeafletMap);
   S.corpLeafletWms = {};
   S.corpLeafletHeat = null;
   S.corpLeafletMap = L.map(el, { preferCanvas: true }).setView([36.4, 127.85], 7);
@@ -7233,7 +7270,7 @@ function renderBidMapWorkspace() {
 function initBidLeaflet() {
   const el = $('bidLeafletBox');
   if (!el || typeof L === 'undefined') return;
-  if (S.bidLeafletMap) { S.bidLeafletMap.remove(); S.bidLeafletMap = null; }
+  S.bidLeafletMap = safeDestroyLeafletMap(S.bidLeafletMap);
   S.bidLeafletWms = {};
   S.bidLeafletMap = L.map(el, { preferCanvas: true }).setView([36.85, 127.4], 7);
   applyBidBaseMap();
@@ -12198,7 +12235,7 @@ function renderSeedmapTab() {
   if (S.seedView !== 'map' || typeof L === 'undefined') return;
 
   // --- Pro GIS Map for SeedMap (Nationwide 229 Sigungu + Individual Permit Pins + TSP Route + Viewport Sync) ---
-  if (S.seedLeafletMap) { try { S.seedLeafletMap.remove(); } catch {} S.seedLeafletMap = null; }
+  S.seedLeafletMap = safeDestroyLeafletMap(S.seedLeafletMap);
   S.seedLeafletRoute = null;
   const mapEl = $('seedMap');
   if (!mapEl) return;
@@ -12310,8 +12347,8 @@ function renderSeedmapTab() {
       mk.on('click', (ev) => { S._justClickedSeedMk = true; L.DomEvent.stopPropagation(ev); openSeedDrawer(st.i); });
       mk.addTo(S.seedLeafletRoute);
     });
-    if (fitRoute && fitPts.length >= 2) S.seedLeafletMap.fitBounds(fitPts, { maxZoom: 15, padding: [38, 38] });
-    else if (fitRoute && fitPts.length === 1) S.seedLeafletMap.setView(fitPts[0], 14);
+    if (fitRoute && fitPts.length >= 2) S.seedLeafletMap.fitBounds(fitPts, { maxZoom: 15, padding: [38, 38], animate: false });
+    else if (fitRoute && fitPts.length === 1) S.seedLeafletMap.setView(fitPts[0], 14, { animate: false });
   };
 
   const drawSeedMarkers = (fit = true) => {
@@ -12415,7 +12452,7 @@ function renderSeedmapTab() {
     const wantFitRoute = Boolean(S._seedFitRouteOnce);
     S._seedFitRouteOnce = false;
     drawSeedRouteLayer(wantFitRoute);
-    if (!wantFitRoute && fit && !savedView && bounds.length) S.seedLeafletMap.fitBounds(bounds, { maxZoom: 13, padding: [24, 24] });
+    if (!wantFitRoute && fit && !savedView && bounds.length) S.seedLeafletMap.fitBounds(bounds, { maxZoom: 13, padding: [24, 24], animate: false });
   };
 
   const runSeedCatchment = async (lat, lon, label = '선택 지점') => {
@@ -12699,8 +12736,10 @@ function openSeedDrawer(idx) {
         <a id="dwSeedKakao" class="btn btn-sm" href="${kakaoUrl}" target="_blank" rel="noopener">🚗 ${curOrigin ? '출발→도착 카카오길찾기' : '카카오맵 길찾기'}</a>
         <a id="dwSeedNaver" class="btn btn-sm" href="${naverUrl}" target="_blank" rel="noopener">🟢 네이버지도</a>
         ${lat && lon ? `<a class="btn btn-sm" href="https://map.kakao.com/link/roadview/${lat},${lon}" target="_blank" rel="noopener">🧭 로드뷰</a>` : ''}
+        ${lat && lon ? `<button id="dwSeedBldg" type="button" class="btn btn-sm" title="브이월드 PNU → 국토부 건축물대장 자동 조회">🏗️ 건축물대장</button>` : ''}
         <button id="dwSeedCopyAddr" type="button" class="btn btn-sm">📋 주소 복사</button>
       </div>
+      <div id="seedBldgLiveBox" style="margin-top:10px"></div>
     `,
     foot: `
       <button id="dwSeedRoute" class="btn btn-sm ${inRoute ? 'btn-emerald' : ''}">${inRoute ? '📌 동선 제거' : '📌 방문동선 담기'}</button>
@@ -12741,6 +12780,22 @@ function openSeedDrawer(idx) {
       });
       $('dwSeedCopyAddr')?.addEventListener('click', () => {
         navigator.clipboard?.writeText(addr || nm).then(() => toast('📋 도로명/지번 주소가 복사되었습니다!')).catch(() => toast('복사 실패'));
+      });
+      $('dwSeedBldg')?.addEventListener('click', async () => {
+        const box = $('seedBldgLiveBox');
+        if (!box || !lat || !lon) return;
+        box.innerHTML = '<div class="tag tag-gray">🏗️ 브이월드 필지(PNU) → 국토부 건축물대장 실시간 조회 중…</div>';
+        try {
+          const vw = await queryVworldPoint(lon.toFixed(6), lat.toFixed(6));
+          if (!vw?.pnu) {
+            box.innerHTML = '<div class="diag-card"><div class="diag-title">🏗️ 필지(PNU) 확인 불가</div><div class="diag-detail">해당 좌표의 지적 필지코드가 확인되지 않았습니다.</div></div>';
+            return;
+          }
+          const list = await fetchBuildingLedgerByPnu(vw.pnu);
+          box.innerHTML = renderBldgLedgerCards(list, vw.addr || nm);
+        } catch (e) {
+          box.innerHTML = `<div class="diag-card err">건축물대장 조회 오류: ${esc(e.message)}</div>`;
+        }
       });
       $('dwSeedOpenCorp')?.addEventListener('click', () => { openCorpDrawer(matchedCorpIdx); });
       $('dwSeedSearchCorp')?.addEventListener('click', () => {
@@ -13018,7 +13073,7 @@ function getReMapItems() {
 function initReLeaflet() {
   const el = $('reMap');
   if (!el || typeof L === 'undefined') return;
-  if (S.reLeafletMap) { S.reLeafletMap.remove(); S.reLeafletMap = null; }
+  S.reLeafletMap = safeDestroyLeafletMap(S.reLeafletMap);
   S.reLeafletWms = {};
   S.reLeafletHeat = null;
   S.reLeafletMap = L.map(el, { preferCanvas: true }).setView([36.8, 127.6], 7);
@@ -13128,6 +13183,7 @@ function initReLeaflet() {
               <p class="card-sub">${vw ? `📍 <b>${esc(vw.addr)}</b> · 용도지역 <b>${esc(vw.zoning)}</b> · 공시지가 <b>${esc(vw.jiga)}</b>` : `📍 좌표 (${lat.toFixed(4)}, ${lon.toFixed(4)}) · 브이월드 용도지역·공시지가 조회 중…`}</p>
             </div>
             <div style="display:flex;gap:5px;flex-wrap:wrap">
+              ${vw?.pnu ? `<button type="button" class="btn btn-sm" id="btnReCatchBldg">🏗️ 건축물대장</button>` : ''}
               <a class="btn btn-sm" href="https://map.kakao.com/link/roadview/${lat.toFixed(6)},${lon.toFixed(6)}" target="_blank" rel="noopener">🗺️ 로드뷰 ↗</a>
               <a class="btn btn-sm" href="https://map.naver.com/p/search/${encodeURIComponent(vw?.addr || `${lat.toFixed(5)},${lon.toFixed(5)}`)}" target="_blank" rel="noopener">🧭 네이버지도 ↗</a>
             </div>
@@ -13138,7 +13194,19 @@ function initReLeaflet() {
             <div class="quant-box"><div class="q-lbl">평균 최저분양가</div><div class="q-val">${avgEok ? `${fmtDec(avgEok, 1)}억` : '-'}</div><div class="q-sub">내 예산 ${S.myBudgetEok}억</div></div>
             <div class="quant-box"><div class="q-lbl">용도지역 / 지가</div><div class="q-val" style="font-size:13px">${esc(vw?.zoning || '조회중')}</div><div class="q-sub">${vw?.pyeongMan ? `평당 ${fmt(vw.pyeongMan)}만` : '-'}</div></div>
           </div>
+          <div id="reCatchBldgBox" style="margin-top:8px"></div>
         </div>`;
+      $('btnReCatchBldg')?.addEventListener('click', async () => {
+        const bb = $('reCatchBldgBox');
+        if (!bb || !vw?.pnu) return;
+        bb.innerHTML = '<div class="tag tag-gray">🏗️ 국토부 건축HUB 표제부 실시간 조회 중…</div>';
+        try {
+          const list = await fetchBuildingLedgerByPnu(vw.pnu);
+          bb.innerHTML = renderBldgLedgerCards(list, vw.addr || label);
+        } catch (e) {
+          bb.innerHTML = `<div class="diag-card err">건축물대장 조회 오류: ${esc(e.message)}</div>`;
+        }
+      });
     };
     renderBox(null);
     try { renderBox(await queryVworldPoint(lon.toFixed(6), lat.toFixed(6))); } catch {}
@@ -13532,6 +13600,16 @@ function renderHubTab() {
           }" />
           <button id="btnHubIntelGo" type="button" class="btn btn-primary btn-sm" ${S.hubIntelLoading ? 'disabled' : ''}>${S.hubIntelLoading ? '조회 중…' : '🔎 실시간 조회'}</button>
         </div>
+        ${(() => {
+          const quickPicks = S.hubIntelTab === 'factory'
+            ? [['삼성', '삼성'], ['현대', '현대'], ['식품', '식품'], ['바이오', '바이오'], ['물류', '물류']]
+            : S.hubIntelTab === 'bldg'
+              ? [['11680,10100,0825,0000', '강남 역삼 825'], ['11650,10800,1318,0000', '서초 서초 1318'], ['11710,10100,0040,0000', '송파 잠실 40']]
+              : S.hubIntelTab === 'job'
+                ? [['개발', '개발'], ['보안', '보안'], ['영업', '영업'], ['시설', '시설관리'], ['건축', '건축']]
+                : [];
+          return quickPicks.length ? `<div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;margin-bottom:8px"><span style="font-size:11px;color:var(--muted)">⚡ 빠른검색:</span>${quickPicks.map(([v, lb]) => `<button type="button" class="toggle-pill" data-hi-quick="${esc(v)}" style="padding:2px 8px;font-size:11px">${esc(lb)}</button>`).join('')}</div>` : '';
+        })()}
         ${S.hubIntelMeta ? `<div style="font-size:12px;color:var(--muted);margin-bottom:8px">${esc(S.hubIntelMeta)}</div>` : ''}
         <div id="hubIntelResults">
           ${S.hubIntelItems.length ? `
@@ -13668,6 +13746,12 @@ function renderHubTab() {
   });
   $('fHubIntelQ')?.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') { S.hubIntelQ = e.target.value.trim(); runHubIntelQuery(); }
+  });
+  $('mainStage').querySelectorAll('[data-hi-quick]').forEach((b) => {
+    b.addEventListener('click', () => {
+      S.hubIntelQ = b.dataset.hiQuick;
+      runHubIntelQuery();
+    });
   });
   $('mainStage').querySelectorAll('[data-hi-pipe]').forEach((b) => {
     b.addEventListener('click', () => {

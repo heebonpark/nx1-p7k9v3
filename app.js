@@ -10010,8 +10010,9 @@ function mountOnbidMap(list) {
     const py = calcOnbidPyeong(x);
     const icon = L.divIcon({
       className: 'nx-onbid-pin',
-      html: `<div style="background:${bg};color:#fff;font-size:11px;font-weight:800;padding:3px 7px;border-radius:999px;white-space:nowrap;border:${isSel ? '2.5px solid #fde047' : '1.5px solid #fff'};box-shadow:0 2px 8px rgba(15,23,42,0.35);transform:translate(-50%,-50%)">${fmtWonShort(low)}${ratio ? ` · ${ratio}%` : ''}</div>`,
-      iconSize: [0, 0],
+      html: `<div style="background:${bg};color:#fff;font-size:11px;font-weight:800;padding:3px 7px;border-radius:999px;white-space:nowrap;border:${isSel ? '2.5px solid #fde047' : '1.5px solid #fff'};box-shadow:0 2px 8px rgba(15,23,42,0.35);display:inline-block">${fmtWonShort(low)}${ratio ? ` · ${ratio}%` : ''}</div>`,
+      iconSize: [90, 24],
+      iconAnchor: [45, 12],
     });
     const m = L.marker([pos.lat, pos.lng], { icon }).addTo(layer);
     m.bindPopup(`
@@ -10326,7 +10327,7 @@ function renderOnbidTab() {
       </div>
 
       <div style="display:flex;flex-direction:column;gap:14px">
-        <div class="kpi-grid" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr))">
+        <div class="kpi-grid" style="display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(180px,1fr))">
           <div class="kpi-card">
             <div class="kpi-label">🏛️ 전국 ${esc(curPrptNm.replace(/^[^\s]+\s/, ''))} 공매</div>
             <div class="kpi-val" style="color:#ea580c">${ob.totalAll ? fmt(ob.totalAll) + '건' : '조회 중…'}</div>

@@ -4622,6 +4622,7 @@ async function unlockAndBoot(key) {
 
   $('lockScreen').classList.add('hidden');
   $('appShell').classList.remove('hidden');
+  updateWatchBadge();
   applyAdminConfig(false);
   if (!renderLicenseLockWallIfNeeded()) {
     renderCurrentTab();
@@ -4905,6 +4906,266 @@ function getMetricValue(f, metric) {
   return f.scores[metric] ?? f.scores.total;
 }
 
+// ===== V57 WATCHED REGIONS & KAKAO/EMAIL ALERT CENTER =====
+function findLawdForRegion(r) {
+  if (!r) return '';
+  const sidoMap = {
+    '서울': '서울특별시', '경기': '경기도', '인천': '인천광역시', '부산': '부산광역시',
+    '대구': '대구광역시', '대전': '대전광역시', '광주': '광주광역시', '울산': '울산광역시',
+    '세종': '세종특별자치시', '강원': '강원특별자치도', '충북': '충청북도', '충남': '충청남도',
+    '전북': '전북특별자치도', '전남': '전라남도', '경북': '경상북도', '경남': '경상남도', '제주': '제주특별자치도',
+  };
+  const sidoFull = sidoMap[r.sidoShort] || r.sidoName || '';
+  const list = APT_LAWD_BY_SIDO[sidoFull] || [];
+  const nmClean = String(r.name || '').trim();
+  const exact = list.find(([, label]) => label === nmClean || label.startsWith(nmClean) || nmClean.includes(label.split('(')[0].trim()));
+  if (exact) return exact[0];
+  const shortNm = nmClean.replace(/시$|군$|구$/, '');
+  const fuzzy = shortNm.length >= 2 ? list.find(([, label]) => label.includes(shortNm)) : null;
+  return fuzzy ? fuzzy[0] : (list[0]?.[0] || '');
+}
+
+function getWatchConfig() {
+  if (!S.watchCfg) {
+    let saved = null;
+    try { saved = JSON.parse(localStorage.getItem(tStorageKey('nx1_watch_config_v1')) || 'null'); } catch {}
+    if (saved && Array.isArray(saved.regions)) {
+      S.watchCfg = {
+        regions: saved.regions,
+        channels: { kakao: true, email: true, ...(saved.channels || {}) },
+        email: saved.email || 'bough38@gmail.com',
+        intervalHours: Number(saved.intervalHours) || 3,
+        events: { bid: true, permit: true, closure: true, apttrade: true, jobs: true, ...(saved.events || {}) },
+        jobKeywords: String(saved.jobKeywords || ''),
+      };
+    } else {
+      const defaults = ['강남구', '부평구', '송파구']
+        .map((nm) => (S.fusion?.regions || []).find((x) => x.name === nm))
+        .filter(Boolean)
+        .map((r) => ({ rid: r.rid, sd: r.sd, sidoShort: r.sidoShort || r.sidoName, sidoName: r.sidoName || r.sidoShort, name: r.name, fullName: r.fullName, lawd: findLawdForRegion(r) }));
+      S.watchCfg = {
+        regions: defaults,
+        channels: { kakao: true, email: true },
+        email: 'bough38@gmail.com',
+        intervalHours: 3,
+        events: { bid: true, permit: true, closure: true, apttrade: true, jobs: true },
+        jobKeywords: '',
+      };
+    }
+  }
+  return S.watchCfg;
+}
+
+function saveWatchConfig() {
+  try { localStorage.setItem(tStorageKey('nx1_watch_config_v1'), JSON.stringify(getWatchConfig())); } catch {}
+  updateWatchBadge();
+}
+
+function updateWatchBadge() {
+  const el = $('watchBadge');
+  if (el) el.textContent = String((getWatchConfig().regions || []).length);
+}
+
+function isWatchedRid(rid) {
+  return (getWatchConfig().regions || []).some((x) => x.rid === rid);
+}
+
+function toggleWatchRegion(r) {
+  if (!r) return;
+  const cfg = getWatchConfig();
+  const idx = cfg.regions.findIndex((x) => x.rid === r.rid);
+  if (idx >= 0) {
+    cfg.regions.splice(idx, 1);
+    saveWatchConfig();
+    toast(`☆ [${r.fullName}] 관심지역에서 해제했습니다.`);
+  } else {
+    if (cfg.regions.length >= 10) { toast('관심지역은 최대 10개까지 등록할 수 있습니다.'); return; }
+    cfg.regions.push({
+      rid: r.rid, sd: r.sd, sidoShort: r.sidoShort || r.sidoName,
+      sidoName: r.sidoName || r.sidoShort, name: r.name, fullName: r.fullName,
+      lawd: findLawdForRegion(r),
+    });
+    saveWatchConfig();
+    toast(`⭐ [${r.fullName}] 관심지역 등록 완료! (톡·메일 알림 대상 포함)`);
+  }
+}
+
+function buildWatchSummaryText(cfg) {
+  const evNames = [
+    cfg.events.bid ? '🎯당일입찰' : '',
+    cfg.events.permit ? '🔵신규인허가' : '',
+    cfg.events.closure ? '🔴폐업공실' : '',
+    cfg.events.apttrade ? '🏢아파트실거래' : '',
+    cfg.events.jobs ? '💼채용공고' : '',
+  ].filter(Boolean).join(' · ');
+  const regNames = cfg.regions.map((x) => `${x.sidoShort} ${x.name}${x.lawd ? `(${x.lawd})` : ''}`).join(', ') || '미지정';
+  return `[넥서스원 PRO 관심지역 자동알림 설정]\n• 관심지역(${cfg.regions.length}곳): ${regNames}\n• 감시항목: ${evNames || '없음'}\n• 채용키워드: ${cfg.jobKeywords || '전체 공채'}\n• 수신채널: ${cfg.channels.kakao ? '카카오톡 ' : ''}${cfg.channels.email ? `이메일(${cfg.email})` : ''} / ${cfg.intervalHours}시간 간격\n• 바로가기: https://heebonpark.github.io/nx1-p7k9v3/`;
+}
+
+function openWatchAlertModal() {
+  const cfg = getWatchConfig();
+  const regs = S.fusion?.regions || [];
+  const sidos = [];
+  const seenSd = new Set();
+  for (const r of regs) {
+    if (!seenSd.has(r.sd)) { seenSd.add(r.sd); sidos.push({ sd: r.sd, short: r.sidoShort || r.sidoName }); }
+  }
+  const initSd = sidos[0]?.sd || '11';
+  const sggOptions = (sd) => regs.filter((r) => r.sd === sd).map((r) => `<option value="${r.rid}">${esc(r.name)}</option>`).join('');
+
+  openDrawer({
+    title: '🔔 관심지역 설정 & 톡·메일 자동알림 센터',
+    sub: '관심 시군구 등록 · 입찰/인허가/폐업/아파트 실거래/채용 발생 시 카카오톡 & 이메일 발송',
+    body: `
+      <div class="domain-box" style="margin-bottom:12px">
+        <div style="font-size:12.5px;font-weight:800;margin-bottom:8px">⭐ 등록된 관심지역 (${cfg.regions.length} / 10곳)</div>
+        <div style="display:flex;flex-direction:column;gap:6px;margin-bottom:10px">
+          ${cfg.regions.map((w) => `
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;padding:6px 9px;border-radius:9px;background:var(--surface-2);border:1px solid var(--border)">
+              <div style="font-size:12px">
+                <b>⭐ ${esc(w.fullName)}</b>
+                ${w.lawd ? `<span class="tag tag-re" style="font-size:10px;margin-left:4px">실거래코드 ${esc(w.lawd)}</span>` : ''}
+              </div>
+              <div style="display:flex;gap:4px">
+                ${w.lawd ? `<button type="button" class="btn btn-sm" data-dw-w-apt="${esc(w.lawd)}|${esc(w.sidoName)}" style="padding:2px 6px;font-size:10.5px">🏢실거래</button>` : ''}
+                <button type="button" class="btn btn-sm" data-dw-w-job="${esc(w.name.replace(/시$|군$|구$/, ''))}" style="padding:2px 6px;font-size:10.5px">💼채용</button>
+                <button type="button" class="btn btn-sm" data-dw-w-del="${w.rid}" style="padding:2px 6px;font-size:10.5px;color:#e11d48">✕</button>
+              </div>
+            </div>`).join('') || '<div style="font-size:12px;color:var(--muted);padding:8px 0">등록된 관심지역이 없습니다. 아래에서 시군구를 추가하세요.</div>'}
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <select id="dwWatchSido" class="select" style="width:auto;min-width:100px">${sidos.map((s) => `<option value="${s.sd}" ${s.sd === initSd ? 'selected' : ''}>${esc(s.short)}</option>`).join('')}</select>
+          <select id="dwWatchSgg" class="select" style="flex:1;min-width:120px">${sggOptions(initSd)}</select>
+          <button id="btnDwWatchAdd" type="button" class="btn btn-primary btn-sm">➕ 관심지역 추가</button>
+        </div>
+      </div>
+
+      <div class="domain-box" style="margin-bottom:12px">
+        <div style="font-size:12.5px;font-weight:800;margin-bottom:8px">📡 신규 발생 감시 항목 (5대 도메인)</div>
+        <div style="display:grid;grid-template-columns:repeat(2,1fr);gap:7px;font-size:12px;margin-bottom:10px">
+          <label style="display:flex;align-items:center;gap:6px;cursor:pointer"><input id="dwEvBid" type="checkbox" ${cfg.events.bid ? 'checked' : ''} /> 🎯 당일 입찰·사전규격</label>
+          <label style="display:flex;align-items:center;gap:6px;cursor:pointer"><input id="dwEvPermit" type="checkbox" ${cfg.events.permit ? 'checked' : ''} /> 🔵 신규 인허가 (씨드맵)</label>
+          <label style="display:flex;align-items:center;gap:6px;cursor:pointer"><input id="dwEvClosure" type="checkbox" ${cfg.events.closure ? 'checked' : ''} /> 🔴 최근 폐업 공실</label>
+          <label style="display:flex;align-items:center;gap:6px;cursor:pointer"><input id="dwEvApt" type="checkbox" ${cfg.events.apttrade ? 'checked' : ''} /> 🏢 아파트 실거래가 신규</label>
+          <label style="display:flex;align-items:center;gap:6px;cursor:pointer;grid-column:1/-1"><input id="dwEvJobs" type="checkbox" ${cfg.events.jobs ? 'checked' : ''} /> 💼 채용·일자리 신규 공고 (고용24·공공채용)</label>
+        </div>
+        <label class="nx-opt-field">💼 채용 알림 관심 키워드 (쉼표 구분 · 비우면 전체 대기업·마감임박 공채)
+          <input id="dwWatchJobKw" class="input" value="${esc(cfg.jobKeywords || '')}" placeholder="예: 개발, 영업, 보안, 신입, 인턴" />
+        </label>
+      </div>
+
+      <div class="domain-box">
+        <div style="font-size:12.5px;font-weight:800;margin-bottom:8px">📱 카카오톡 · 📧 이메일 수신 설정</div>
+        <div style="display:flex;gap:14px;flex-wrap:wrap;font-size:12px;margin-bottom:9px">
+          <label style="display:flex;align-items:center;gap:6px;cursor:pointer"><input id="dwChKakao" type="checkbox" ${cfg.channels.kakao ? 'checked' : ''} /> 📱 카카오톡 발송</label>
+          <label style="display:flex;align-items:center;gap:6px;cursor:pointer"><input id="dwChEmail" type="checkbox" ${cfg.channels.email ? 'checked' : ''} /> 📧 이메일 발송</label>
+        </div>
+        <div class="nx-opt-grid-2">
+          <label class="nx-opt-field">📧 수신 이메일 주소
+            <input id="dwWatchEmail" class="input" type="email" value="${esc(cfg.email || 'bough38@gmail.com')}" placeholder="example@gmail.com" />
+          </label>
+          <label class="nx-opt-field">⏰ 알림 점검 간격
+            <select id="dwWatchInterval" class="select">
+              <option value="1" ${cfg.intervalHours === 1 ? 'selected' : ''}>1시간 간격</option>
+              <option value="3" ${cfg.intervalHours === 3 ? 'selected' : ''}>3시간 간격 (권장 · 09~21시)</option>
+              <option value="6" ${cfg.intervalHours === 6 ? 'selected' : ''}>6시간 간격</option>
+              <option value="24" ${cfg.intervalHours === 24 ? 'selected' : ''}>하루 1회 (오전 09시)</option>
+            </select>
+          </label>
+        </div>
+        <div style="margin-top:8px;font-size:11px;color:var(--muted);line-height:1.5">
+          💡 아래 <b>[📥 봇 설정파일 저장]</b>을 눌러 <code>입찰자동알림봇_SaaS/config/watch_regions.json</code>에 덮어쓰면 3시간 자동 브리핑 봇에 즉시 반영됩니다.
+        </div>
+      </div>
+    `,
+    foot: `
+      <button id="btnDwWatchSave" type="button" class="btn btn-primary btn-sm">💾 설정 저장</button>
+      <button id="btnDwWatchKakao" type="button" class="btn btn-amber btn-sm">📱 카톡 요약복사</button>
+      <a id="btnDwWatchMail" class="btn btn-sm" href="mailto:${encodeURIComponent(cfg.email || 'bough38@gmail.com')}?subject=${encodeURIComponent('[넥서스원 PRO] 관심지역 알림 설정 요약')}&body=${encodeURIComponent(buildWatchSummaryText(cfg))}">📧 메일 작성</a>
+      <button id="btnDwWatchExport" type="button" class="btn btn-emerald btn-sm" style="margin-left:auto">📥 봇 설정파일</button>
+    `,
+    onMount: () => {
+      const readForm = () => {
+        cfg.events = {
+          bid: Boolean($('dwEvBid')?.checked),
+          permit: Boolean($('dwEvPermit')?.checked),
+          closure: Boolean($('dwEvClosure')?.checked),
+          apttrade: Boolean($('dwEvApt')?.checked),
+          jobs: Boolean($('dwEvJobs')?.checked),
+        };
+        cfg.channels = { kakao: Boolean($('dwChKakao')?.checked), email: Boolean($('dwChEmail')?.checked) };
+        cfg.email = ($('dwWatchEmail')?.value || '').trim() || 'bough38@gmail.com';
+        cfg.intervalHours = Number($('dwWatchInterval')?.value) || 3;
+        cfg.jobKeywords = ($('dwWatchJobKw')?.value || '').trim();
+        saveWatchConfig();
+      };
+      $('dwWatchSido')?.addEventListener('change', (e) => {
+        if ($('dwWatchSgg')) $('dwWatchSgg').innerHTML = sggOptions(e.target.value);
+      });
+      $('btnDwWatchAdd')?.addEventListener('click', () => {
+        readForm();
+        const rid = Number($('dwWatchSgg')?.value);
+        const target = S.fusionByRid.get(rid);
+        if (!target) return;
+        if (isWatchedRid(rid)) { toast('이미 등록된 관심지역입니다.'); return; }
+        toggleWatchRegion(target);
+        if (S.tab === 'overview') renderOverview();
+        openWatchAlertModal();
+      });
+      $('drawerBody')?.querySelectorAll('[data-dw-w-del]').forEach((b) => {
+        b.addEventListener('click', () => {
+          readForm();
+          const rid = Number(b.dataset.dwWDel);
+          const idx = cfg.regions.findIndex((x) => x.rid === rid);
+          if (idx >= 0) cfg.regions.splice(idx, 1);
+          saveWatchConfig();
+          if (S.tab === 'overview') renderOverview();
+          openWatchAlertModal();
+        });
+      });
+      $('drawerBody')?.querySelectorAll('[data-dw-w-apt]').forEach((b) => {
+        b.addEventListener('click', () => {
+          const [lawd, sido] = b.dataset.dwWApt.split('|');
+          closeDrawer();
+          if (sido && APT_LAWD_BY_SIDO[sido]) S.aptSido = sido;
+          S.aptLawd = lawd;
+          S.aptLoadedKey = '';
+          switchTab('apttrade');
+        });
+      });
+      $('drawerBody')?.querySelectorAll('[data-dw-w-job]').forEach((b) => {
+        b.addEventListener('click', () => {
+          closeDrawer();
+          S.jobQ = b.dataset.dwWJob || '';
+          switchTab('jobs');
+        });
+      });
+      $('btnDwWatchSave')?.addEventListener('click', () => {
+        readForm();
+        toast('✅ 관심지역 및 톡·메일 알림 설정이 저장되었습니다!');
+        if (S.tab === 'overview') renderOverview();
+        else if (S.tab === 'apttrade') renderAptTradeTab();
+        else if (S.tab === 'jobs') renderJobsTab();
+        closeDrawer();
+      });
+      $('btnDwWatchKakao')?.addEventListener('click', () => {
+        readForm();
+        navigator.clipboard?.writeText(buildWatchSummaryText(cfg)).then(() => toast('📱 카카오톡 공유용 관심지역 알림 요약이 복사되었습니다!')).catch(() => toast('복사 실패'));
+      });
+      $('btnDwWatchExport')?.addEventListener('click', () => {
+        readForm();
+        const blob = new Blob([JSON.stringify(cfg, null, 2)], { type: 'application/json' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = 'watch_regions.json';
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+        toast('📥 watch_regions.json 저장 완료! (알림봇 config 폴더에 적용 가능)');
+      });
+    },
+  });
+}
+
 function renderOverview() {
   recomputeFusionQuant();
   const st = S.core.stats;
@@ -5024,13 +5285,15 @@ function renderOverview() {
         sidoMap.get(r.sd).cnt++;
       }
       const sidoChips = sidoOrder.map((sd) => sidoMap.get(sd)).filter(Boolean);
-      const curSidoObj = S.ovSido ? sidoMap.get(S.ovSido) : null;
+      const curSidoObj = S.ovSido && S.ovSido !== '__watch__' ? sidoMap.get(S.ovSido) : null;
+      const wCnt = (getWatchConfig().regions || []).length;
       return `
       <div class="sgg-sido-bar">
         <span style="font-size:11.5px;font-weight:800;color:var(--c-corp);white-space:nowrap;margin-right:2px">📍 권역 선택:</span>
         <button type="button" class="sgg-sido-chip ${!S.ovSido ? 'active' : ''}" data-ov-sido="">전국<span class="cnt">(${S.fusion.regions.length})</span></button>
+        <button type="button" class="sgg-sido-chip ${S.ovSido === '__watch__' ? 'active' : ''}" data-ov-sido="__watch__" style="border-color:#f59e0b;color:${S.ovSido === '__watch__' ? '#fff' : '#b45309'};${S.ovSido === '__watch__' ? 'background:#f59e0b' : ''}">⭐ 관심지역<span class="cnt">(${wCnt})</span></button>
         ${sidoChips.map((s) => `<button type="button" class="sgg-sido-chip ${S.ovSido === s.sd ? 'active' : ''}" data-ov-sido="${s.sd}">${esc(s.short)}<span class="cnt">(${s.cnt})</span></button>`).join('')}
-        ${curSidoObj ? `<span style="margin-left:auto;font-size:11px;font-weight:700;color:var(--c-sbiz);white-space:nowrap">✨ ${esc(curSidoObj.short)} ${curSidoObj.cnt}개 시군구 집중 확대 중</span>` : ''}
+        <button id="btnOvWatchModal" type="button" class="btn btn-sm btn-emerald" style="margin-left:auto;padding:3px 9px;font-size:11px;white-space:nowrap">🔔 관심·알림설정</button>
       </div>`;
     })()}
 
@@ -5098,11 +5361,23 @@ function renderOverview() {
       S.ovSido = b.dataset.ovSido || '';
       S.svgZoom = 1;
       S.svgPan = { x: 0, y: 0 };
-      if (S.ovSido) {
+      if (S.ovSido === '__watch__') {
+        const wSet = new Set((getWatchConfig().regions || []).map((x) => x.rid));
+        const inW = getSortedFusion(S.rankSort).filter((r) => wSet.has(r.rid));
+        if (inW.length) S.selectedRid = inW[0].rid;
+      } else if (S.ovSido) {
         const inSido = getSortedFusion(S.rankSort).filter((r) => r.sd === S.ovSido);
         if (inSido.length) S.selectedRid = inSido[0].rid;
       }
       renderOverview();
+    });
+  });
+  $('btnOvWatchModal')?.addEventListener('click', openWatchAlertModal);
+  $('mainStage').querySelectorAll('[data-toggle-watch]').forEach((b) => {
+    b.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const rObj = S.fusionByRid.get(Number(b.dataset.toggleWatch));
+      if (rObj) { toggleWatchRegion(rObj); renderOverview(); }
     });
   });
   $('btnMapLabels')?.addEventListener('click', () => {
@@ -5268,8 +5543,10 @@ function renderSggVisualBoardHtml(reg, lorenz) {
   const viewMode = S.ovSggView || 'cards';
   const q = (S.ovSggQ || '').trim().toLowerCase();
   const allSorted = getSortedFusion(S.rankSort);
+  const watchRidSet = new Set((getWatchConfig().regions || []).map((x) => x.rid));
   const filtered = allSorted.filter((r) => {
-    if (S.ovSido && r.sd !== S.ovSido) return false;
+    if (S.ovSido === '__watch__' && !watchRidSet.has(r.rid)) return false;
+    if (S.ovSido && S.ovSido !== '__watch__' && r.sd !== S.ovSido) return false;
     if (q && !`${r.fullName} ${r.name} ${r.sidoShort || ''}`.toLowerCase().includes(q)) return false;
     return true;
   });
@@ -5284,7 +5561,7 @@ function renderSggVisualBoardHtml(reg, lorenz) {
     re: { lbl: '분양·착공', unit: '건', val: (r) => r.re.aptCnt + r.re.remndrCnt + r.re.startCnt + r.re.kaptCnt, avg: nat.avg.reSum, color: '#e11d48' },
   };
   const mm = metricMeta[S.rankSort] || metricMeta.total;
-  const scopeLabel = S.ovSido ? (filtered[0]?.sidoShort || '선택 시도') : '전국 229';
+  const scopeLabel = S.ovSido === '__watch__' ? '⭐ 내 관심지역' : (S.ovSido ? (filtered[0]?.sidoShort || '선택 시도') : '전국 229');
   const listLimit = S.ovSido || q ? 40 : 28;
   const shown = filtered.slice(0, listLimit);
 
@@ -5333,7 +5610,10 @@ function renderSggVisualBoardHtml(reg, lorenz) {
             </div>
             <div class="sgg-card-foot">
               <span class="tag ${stg.cls}" style="font-size:10px;padding:1px 6px">${stg.txt}</span>
-              <button class="btn btn-sm" data-set-cmp="${r.rid}" type="button" style="padding:2px 6px;font-size:10.5px">${S.compareRid === r.rid ? '✓비교중' : '⚔️비교'}</button>
+              <div style="display:flex;gap:3px">
+                <button class="btn btn-sm ${isWatchedRid(r.rid) ? 'btn-amber' : ''}" data-toggle-watch="${r.rid}" type="button" style="padding:2px 5px;font-size:10.5px" title="관심지역 톡·메일 알림 등록/해제">${isWatchedRid(r.rid) ? '⭐' : '☆'}</button>
+                <button class="btn btn-sm" data-set-cmp="${r.rid}" type="button" style="padding:2px 6px;font-size:10.5px">${S.compareRid === r.rid ? '✓비교중' : '⚔️비교'}</button>
+              </div>
             </div>
           </div>`;
         }).join('') || '<div style="grid-column:1/-1;text-align:center;padding:24px;color:var(--muted)">검색 조건에 맞는 시군구가 없습니다.</div>'}
@@ -5442,8 +5722,9 @@ function renderSggVisualBoardHtml(reg, lorenz) {
 function renderKoreaSvg(selectedRid, compareRid = -1) {
   const { w, h, regions } = S.map;
   let vx, vy, vw, vh;
+  const watchSetMap = new Set((getWatchConfig().regions || []).map((x) => x.rid));
   if (S.ovSido && S.svgZoom === 1) {
-    const inSido = regions.filter((r) => S.fusionByRid.get(r.id)?.sd === S.ovSido && r.c);
+    const inSido = regions.filter((r) => (S.ovSido === '__watch__' ? watchSetMap.has(r.id) : S.fusionByRid.get(r.id)?.sd === S.ovSido) && r.c);
     if (inSido.length) {
       const xs = inSido.map((r) => r.c[0]), ys = inSido.map((r) => r.c[1]);
       const pad = inSido.length <= 2 ? 70 : 48;
@@ -5471,7 +5752,7 @@ function renderKoreaSvg(selectedRid, compareRid = -1) {
     const f = S.fusionByRid.get(r.id);
     const val = getMetricValue(f, S.mapMetric);
     const fill = scoreColor(val, S.mapMetric);
-    const dimmed = S.ovSido && f?.sd !== S.ovSido ? ' dimmed' : '';
+    const dimmed = S.ovSido && (S.ovSido === '__watch__' ? !watchSetMap.has(r.id) : f?.sd !== S.ovSido) ? ' dimmed' : '';
     const cls = (r.id === selectedRid || r.id === compareRid ? 'selected' : '') + dimmed;
     const style = r.id === compareRid ? 'stroke:#059669;stroke-width:2.2' : '';
     return `<path d="${r.d}" fill="${fill}" class="${cls}" style="${style}" data-rid="${r.id}"></path>`;
@@ -5487,7 +5768,7 @@ function renderKoreaSvg(selectedRid, compareRid = -1) {
       const f = S.fusionByRid.get(r.id);
       if (!f) return '';
       const show = S.ovSido
-        ? (f.sd === S.ovSido)
+        ? (S.ovSido === '__watch__' ? watchSetMap.has(r.id) : f.sd === S.ovSido)
         : (zoomFactor >= 1.7 || r.id === selectedRid || r.id === compareRid || top12.has(r.id));
       if (!show) return '';
       const val = getMetricValue(f, S.mapMetric);
@@ -5738,6 +6019,7 @@ function renderSpotlightHtml(r, cmpReg = null) {
         <p class="card-sub">${cmpReg ? `⚔️ 비교 중: <b style="color:var(--c-sbiz)">${esc(cmpReg.fullName)}</b> (점선 레이더)` : '전국 229 시군구 평균 대비 강약 · 4대 도메인 직관 진단'}</p>
       </div>
       <div style="display:flex;gap:5px;flex-wrap:wrap">
+        <button id="btnToggleWatchReg" class="btn btn-sm ${isWatchedRid(r.rid) ? 'btn-amber' : ''}" type="button">${isWatchedRid(r.rid) ? '⭐ 관심지역' : '☆ 관심등록'}</button>
         <button id="btnPinCompare" class="btn btn-sm" type="button">${cmpReg ? '✕ 비교 해제' : '⚔️ 비교 고정'}</button>
         <button id="btnAiStrategy" class="btn btn-sm btn-emerald" type="button">✨ 전략 진단</button>
         <button id="btnCopyBrief" class="btn btn-sm btn-primary" type="button">📋 브리핑</button>
@@ -5905,6 +6187,10 @@ function wireSpotlightButtons(r, cmpReg) {
   });
   $('btnOpenExecReport')?.addEventListener('click', () => openExecutiveReport(r));
 
+  $('btnToggleWatchReg')?.addEventListener('click', () => {
+    toggleWatchRegion(r);
+    renderOverview();
+  });
   $('btnPinCompare')?.addEventListener('click', () => {
     if (cmpReg) { S.compareRid = -1; renderOverview(); }
     else { S.compareRid = r.rid; toast(`⚔️ ${r.fullName} 비교 기준 고정! 지도/표에서 다른 시군구를 클릭하세요.`); }
@@ -14094,6 +14380,16 @@ function renderAptTradeTab() {
 
       ${!S.aptLoading ? renderAptTrendPanelHtml(filtered) : ''}
 
+      ${(() => {
+        const wRegs = (getWatchConfig().regions || []).filter((w) => w.lawd);
+        return `
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:7px 10px;margin-bottom:9px;border-radius:10px;background:rgba(245,158,11,.08);border:1px solid rgba(245,158,11,.3)">
+          <span style="font-size:11.5px;font-weight:800;color:#b45309">⭐ 내 관심지역 실거래:</span>
+          ${wRegs.map((w) => `<button type="button" class="sgg-sido-chip ${S.aptLawd === w.lawd ? 'active' : ''}" data-apt-watch="${esc(w.lawd)}|${esc(w.sidoName)}">⭐ ${esc(w.sidoShort)} ${esc(w.name)}</button>`).join('') || '<span style="font-size:11.5px;color:var(--muted)">등록된 관심지역 없음</span>'}
+          <button id="btnAptWatchModal" type="button" class="btn btn-sm btn-amber" style="margin-left:auto;padding:3px 8px;font-size:11px">🔔 관심지역 · 톡/메일 알림설정</button>
+        </div>`;
+      })()}
+
       <div class="nx-filter-bar">
         <select id="fAptSido" class="select" style="width:auto;min-width:115px">
           ${Object.keys(APT_LAWD_BY_SIDO).map((sd) => `<option value="${esc(sd)}" ${S.aptSido === sd ? 'selected' : ''}>${esc(sd)}</option>`).join('')}
@@ -14235,6 +14531,16 @@ function renderAptTradeTab() {
   };
   $('btnAptReset')?.addEventListener('click', resetApt);
   $('btnAptSheetReset')?.addEventListener('click', resetApt);
+  $('btnAptWatchModal')?.addEventListener('click', openWatchAlertModal);
+  $('mainStage').querySelectorAll('[data-apt-watch]').forEach((b) => {
+    b.addEventListener('click', () => {
+      const [lawd, sido] = b.dataset.aptWatch.split('|');
+      if (sido && APT_LAWD_BY_SIDO[sido]) S.aptSido = sido;
+      S.aptLawd = lawd;
+      S.aptQ = '';
+      fetchAptTradeLive();
+    });
+  });
   $('btnAptRefresh')?.addEventListener('click', fetchAptTradeLive);
   $('fAptSido')?.addEventListener('change', (e) => {
     S.aptSido = e.target.value;
@@ -14629,6 +14935,22 @@ function renderJobsTab() {
         </div>
       </div>
 
+      ${(() => {
+        const wCfg = getWatchConfig();
+        const wRegs = wCfg.regions || [];
+        const wKws = String(wCfg.jobKeywords || '').split(',').map((s) => s.trim()).filter(Boolean);
+        return `
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:7px 10px;margin-bottom:9px;border-radius:10px;background:rgba(245,158,11,.08);border:1px solid rgba(245,158,11,.3)">
+          <span style="font-size:11.5px;font-weight:800;color:#b45309">⭐ 관심지역·키워드 채용:</span>
+          ${wRegs.map((w) => {
+            const kw = w.name.replace(/시$|군$|구$/, '');
+            return `<button type="button" class="sgg-sido-chip ${S.jobQ === kw ? 'active' : ''}" data-job-kw="${esc(kw)}">📍 ${esc(w.sidoShort)} ${esc(w.name)}</button>`;
+          }).join('')}
+          ${wKws.map((kw) => `<button type="button" class="sgg-sido-chip ${S.jobQ === kw ? 'active' : ''}" data-job-kw="${esc(kw)}">🔑 ${esc(kw)}</button>`).join('')}
+          <button id="btnJobWatchModal" type="button" class="btn btn-sm btn-amber" style="margin-left:auto;padding:3px 8px;font-size:11px">🔔 관심지역 · 톡/메일 알림설정</button>
+        </div>`;
+      })()}
+
       <div style="padding:9px 11px;margin-bottom:10px;border-radius:11px;background:rgba(2,132,199,.06);border:1px solid rgba(2,132,199,.25)">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:6px">
           <span style="font-size:11.5px;font-weight:800;color:#0369a1">🌐 주요 채용 포털 바로가기 ${S.jobQ.trim() ? `(검색어 '${esc(S.jobQ.trim())}' 자동 연동)` : '(검색창에 직무·기업 입력 시 해당 검색결과로 바로 이동)'}</span>
@@ -14800,6 +15122,7 @@ function renderJobsTab() {
   };
   $('btnJobReset')?.addEventListener('click', resetJob);
   $('btnJobSheetReset')?.addEventListener('click', resetJob);
+  $('btnJobWatchModal')?.addEventListener('click', openWatchAlertModal);
   $('btnJobRefresh')?.addEventListener('click', fetchJobsLive);
   $('mainStage').querySelectorAll('[data-job-sub]').forEach((b) => {
     b.addEventListener('click', () => {
@@ -16115,6 +16438,7 @@ async function init() {
   $('reportClose')?.addEventListener('click', closeReportModal);
   $('reportBackdrop')?.addEventListener('click', (e) => { if (e.target === $('reportBackdrop')) closeReportModal(); });
   $('brandHome')?.addEventListener('click', () => switchTab('overview'));
+  $('btnWatchAlerts')?.addEventListener('click', openWatchAlertModal);
   $('btnGoPipe')?.addEventListener('click', () => switchTab('hub'));
   $('drawerClose')?.addEventListener('click', closeDrawer);
   $('drawerBackdrop')?.addEventListener('click', (e) => { if (e.target === $('drawerBackdrop')) closeDrawer(); });

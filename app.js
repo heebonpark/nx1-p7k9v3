@@ -3875,8 +3875,9 @@ const S = {
   aptAreaRange: '', aptPriceRange: '', aptBuildRange: '', aptDealType: '', aptBuyerType: '',
   aptHideCancel: true, aptSort: 'dateDesc', aptFilterOpen: window.innerWidth > 820,
   aptLoading: false, aptLoadedKey: '', aptItems: [], aptPage: 1,
-  // Jobs & Recruitment (💼 채용·일자리 PRO · 고용24 3종 + 공공/지방공기업 2종)
+  // Jobs & Recruitment (💼 채용·일자리 PRO · 고용24 3종 + 공공/지방공기업 2종 + 취준생 포털/지원관리)
   jobSub: 'work24', jobQ: '', jobCoType: '', jobEmpType: '', jobUrgent: '', jobSort: 'deadline',
+  jobOnlyMarked: false, jobMarks: (() => { try { return JSON.parse(localStorage.getItem(tStorageKey('nx1_job_marks_v1')) || '{}') || {}; } catch { return {}; } })(),
   jobFilterOpen: window.innerWidth > 820, jobLoading: false, jobLoadedSub: '',
   jobItems: [], jobTotal: 0, jobPage: 1,
   // SeedMap (제5 도메인: 🌱 전국 신규인허가 선점 지도 + 현장 방문 CRM)
@@ -14062,15 +14063,68 @@ async function fetchJobsLive() {
   }
 }
 
+function saveJobMarks() {
+  try { localStorage.setItem(tStorageKey('nx1_job_marks_v1'), JSON.stringify(S.jobMarks || {})); } catch {}
+}
+
+function getJobPortals(keyword = '') {
+  const kw = String(keyword || '').trim();
+  const ek = encodeURIComponent(kw);
+  return [
+    { name: '사람인', ico: '🔵', color: '#2563eb', url: kw ? `https://www.saramin.co.kr/zf_user/search?searchword=${ek}` : 'https://www.saramin.co.kr/zf_user/jobs/list/domestic' },
+    { name: '인크루트', ico: '🟠', color: '#ea580c', url: kw ? `https://search.incruit.com/list/search.asp?col=job&kw=${ek}` : 'https://job.incruit.com/jobdb_list/searchjob.asp' },
+    { name: '잡코리아', ico: '🟦', color: '#0284c7', url: kw ? `https://www.jobkorea.co.kr/Search/?stext=${ek}` : 'https://www.jobkorea.co.kr/recruit/joblist' },
+    { name: '원티드', ico: '💜', color: '#7c3aed', url: kw ? `https://www.wanted.co.kr/search?query=${ek}&tab=position` : 'https://www.wanted.co.kr/wdlist' },
+    { name: '캐치(대기업)', ico: '💚', color: '#059669', url: kw ? `https://www.catch.co.kr/Search/SearchMain?Keyword=${ek}` : 'https://www.catch.co.kr/NCS/RecruitInformation' },
+    { name: '고용24', ico: '🇰🇷', color: '#1d4ed8', url: kw ? `https://www.work24.go.kr/wk/a/b/1200/retriveDtlEmpSrchList.do?keyword=${ek}` : 'https://www.work24.go.kr/wk/a/b/1200/retriveDtlEmpSrchList.do' },
+    { name: '잡알리오(공공)', ico: '🏛️', color: '#0f766e', url: 'https://job.alio.go.kr/recruit.do' },
+    { name: '잡플래닛(리뷰)', ico: '⭐', color: '#16a34a', url: kw ? `https://www.jobplanet.co.kr/search?query=${ek}` : 'https://www.jobplanet.co.kr/companies' },
+    { name: '링커리어(자소서)', ico: '📝', color: '#4f46e5', url: kw ? `https://linkareer.com/search?q=${ek}` : 'https://linkareer.com/list/intern' },
+  ];
+}
+
+function downloadJobIcs(job) {
+  const dt = String(job.endDate || getTodayKstIso()).replace(/\D/g, '').slice(0, 8) || getTodayKstIso().replace(/-/g, '');
+  const uid = `nx1-job-${Date.now()}@nexusone`;
+  const lines = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//NexusOne PRO//Jobs//KO',
+    'BEGIN:VEVENT',
+    `UID:${uid}`,
+    `DTSTART;VALUE=DATE:${dt}`,
+    `DTEND;VALUE=DATE:${dt}`,
+    `SUMMARY:[채용마감] ${job.org} - ${job.title}`,
+    `DESCRIPTION:${job.coType} | ${job.empType}\\n링크: ${job.url}`,
+    'END:VEVENT',
+    'END:VCALENDAR',
+  ].join('\r\n');
+  const blob = new Blob([lines], { type: 'text/calendar;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `채용마감_${String(job.org || '공고').replace(/[^\w가-힣]/g, '').slice(0, 14)}_${dt}.ics`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+}
+
 function renderJobsTab() {
   if (S.jobLoadedSub !== S.jobSub && !S.jobLoading) {
     fetchJobsLive();
   }
+  const jobKeyOf = (x) => `${x.src}|${x.org}|${x.title}`;
+  const markMeta = {
+    '': { lbl: '☆ 관심', cls: '' },
+    star: { lbl: '⭐ 관심', cls: 'btn-amber' },
+    applied: { lbl: '📝 지원완료', cls: 'btn-emerald' },
+  };
   const q = S.jobQ.trim().toLowerCase();
   const filtered = S.jobItems.filter((x) => {
+    if (S.jobOnlyMarked && !S.jobMarks[jobKeyOf(x)]) return false;
     if (S.jobSub !== 'jobdict' && q && !`${x.org} ${x.title} ${x.coType} ${x.empType}`.toLowerCase().includes(q)) return false;
-    if (S.jobCoType && !x.coType.includes(S.jobCoType)) return false;
-    if (S.jobEmpType && !`${x.empType} ${x.title}`.includes(S.jobEmpType)) return false;
+    if (S.jobCoType === '대중견' && !/대기업|중견/.test(x.coType)) return false;
+    else if (S.jobCoType && S.jobCoType !== '대중견' && !x.coType.includes(S.jobCoType)) return false;
+    if (S.jobEmpType === '신입인턴' && !/신입|인턴|수습|체험/.test(`${x.empType} ${x.title}`)) return false;
+    else if (S.jobEmpType && S.jobEmpType !== '신입인턴' && !`${x.empType} ${x.title}`.includes(S.jobEmpType)) return false;
     if (S.jobUrgent === '7d' && (x.dday === null || x.dday < 0 || x.dday > 7)) return false;
     if (S.jobUrgent === 'open' && x.dday !== null && x.dday < 0) return false;
     return true;
@@ -14083,7 +14137,9 @@ function renderJobsTab() {
   const bigCoCnt = filtered.filter((x) => /대기업|중견/.test(x.coType)).length;
   const pubCoCnt = filtered.filter((x) => /공기업|공공/.test(x.coType)).length;
   const urgentCnt = filtered.filter((x) => x.dday !== null && x.dday >= 0 && x.dday <= 7).length;
-  const optCnt = [S.jobCoType, S.jobEmpType, S.jobUrgent].filter(Boolean).length;
+  const markedCnt = Object.values(S.jobMarks || {}).filter(Boolean).length;
+  const optCnt = [S.jobCoType, S.jobEmpType, S.jobUrgent, S.jobOnlyMarked ? '1' : ''].filter(Boolean).length;
+  const portals = getJobPortals(S.jobQ);
 
   const perPage = 35;
   const maxPage = Math.max(1, Math.ceil(filtered.length / perPage));
@@ -14095,12 +14151,22 @@ function renderJobsTab() {
       <div class="card-head">
         <div>
           <h2 class="card-title">💼 실시간 채용 · 일자리 PRO <span class="tag tag-corp">${fmt(filtered.length)}건</span></h2>
-          <p class="card-sub">고용24 공채속보·직업정보·취업역량 프로그램 + 인사혁신처·행안부 지방공기업 5종 Open API 실시간 통합</p>
+          <p class="card-sub">고용24 공채속보·직업정보·취업역량 + 공공·지방공기업 5종 API · 사람인/인크루트/잡코리아 등 9대 채용포털 키워드 연동</p>
         </div>
         <div style="display:flex;gap:5px;flex-wrap:wrap">
           <button id="btnJobRefresh" class="btn btn-primary btn-sm" type="button" ${S.jobLoading ? 'disabled' : ''}>${S.jobLoading ? '⏳ 조회 중…' : '🔄 실시간 갱신'}</button>
           <button id="btnJobCsv" class="btn btn-emerald btn-sm" type="button">📥 CSV (${fmt(filtered.length)})</button>
           <button id="btnJobReset" class="btn btn-sm" type="button">초기화</button>
+        </div>
+      </div>
+
+      <div style="padding:9px 11px;margin-bottom:10px;border-radius:11px;background:rgba(2,132,199,.06);border:1px solid rgba(2,132,199,.25)">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:6px">
+          <span style="font-size:11.5px;font-weight:800;color:#0369a1">🌐 주요 채용 포털 바로가기 ${S.jobQ.trim() ? `(검색어 '${esc(S.jobQ.trim())}' 자동 연동)` : '(검색창에 직무·기업 입력 시 해당 검색결과로 바로 이동)'}</span>
+          <span style="font-size:11px;color:var(--muted)">새 탭 열기 ↗</span>
+        </div>
+        <div style="display:flex;gap:5px;flex-wrap:wrap">
+          ${portals.map((pt) => `<a href="${esc(pt.url)}" target="_blank" rel="noopener" class="btn btn-sm" style="padding:4px 9px;font-size:11.5px;border-color:${pt.color}44;color:${pt.color};background:var(--surface);font-weight:800">${pt.ico} ${esc(pt.name)} ↗</a>`).join('')}
         </div>
       </div>
 
@@ -14114,17 +14180,19 @@ function renderJobsTab() {
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;margin-bottom:10px">
         <div class="domain-box" style="padding:8px 10px"><div style="font-size:11px;color:var(--muted)">조회 결과 / 전체</div><b style="font-size:15px">${fmt(filtered.length)} / ${fmt(S.jobTotal)}건</b></div>
         <div class="domain-box" style="padding:8px 10px"><div style="font-size:11px;color:var(--muted)">🏢 대기업 · 중견기업</div><b style="font-size:15px;color:#2563eb">${fmt(bigCoCnt)}건</b></div>
-        <div class="domain-box" style="padding:8px 10px"><div style="font-size:11px;color:var(--muted)">🏛️ 공기업 · 공공기관</div><b style="font-size:15px;color:#059669">${fmt(pubCoCnt)}건</b></div>
         <div class="domain-box" style="padding:8px 10px"><div style="font-size:11px;color:var(--muted)">🔥 7일 이내 마감임박</div><b style="font-size:15px;color:#dc2626">${fmt(urgentCnt)}건</b></div>
+        <div class="domain-box" style="padding:8px 10px;cursor:pointer" id="kpiJobMarked" title="클릭하여 내 관심·지원 공고만 보기"><div style="font-size:11px;color:var(--muted)">⭐ 내 관심 · 지원 체크</div><b style="font-size:15px;color:#059669">${fmt(markedCnt)}건</b></div>
       </div>
 
       <div class="nx-filter-bar">
-        <input id="fJobQ" class="input nx-q-inp" value="${esc(S.jobQ)}" placeholder="${S.jobSub === 'jobdict' ? '🔍 직업 키워드 입력 후 Enter (예: 개발, 보안, 영업, 건축)' : '🔍 기업명 · 채용제목 · 직무 · 고용센터 검색'}" />
+        <input id="fJobQ" class="input nx-q-inp" value="${esc(S.jobQ)}" placeholder="${S.jobSub === 'jobdict' ? '🔍 직업 키워드 입력 후 Enter (예: 개발, 보안, 영업, 건축)' : '🔍 기업명 · 채용제목 · 직무 입력 (상단 사람인·인크루트 등 포털 자동 연동!)'}" />
         ${S.jobSub === 'jobdict' ? `<button id="btnJobDictSearch" type="button" class="btn btn-primary btn-sm">🔎 직업 검색</button>` : `
+          <button id="btnJobQFresher" type="button" class="toggle-pill ${S.jobEmpType === '신입인턴' ? 'on-emerald' : ''}">🎓 신입·인턴</button>
           <button id="btnJobQBig" type="button" class="toggle-pill ${S.jobCoType === '대기업' ? 'on' : ''}">🏢 대기업</button>
-          <button id="btnJobQMid" type="button" class="toggle-pill ${S.jobCoType === '중견' ? 'on' : ''}">🏭 중견기업</button>
+          <button id="btnJobQMid" type="button" class="toggle-pill ${S.jobCoType === '중견' ? 'on' : ''}">🏭 중견</button>
           <button id="btnJobQPub" type="button" class="toggle-pill ${S.jobCoType === '공기업' ? 'on-emerald' : ''}">🏛️ 공기업</button>
           <button id="btnJobQ7d" type="button" class="toggle-pill ${S.jobUrgent === '7d' ? 'on' : ''}">🔥 7일내 마감</button>
+          <button id="btnJobQMarked" type="button" class="toggle-pill ${S.jobOnlyMarked ? 'on-emerald' : ''}">⭐ 관심·지원 (${markedCnt})</button>
           <button id="btnJobFilterToggle" type="button" class="btn btn-sm ${S.jobFilterOpen ? 'btn-primary' : ''}">
             🎛️ 상세조건${optCnt > 0 ? `<span class="nx-filter-badge">${optCnt}</span>` : ''} ${S.jobFilterOpen ? '▴' : '▾'}
           </button>`}
@@ -14135,20 +14203,29 @@ function renderJobsTab() {
           <div class="nx-sheet-scrim" id="jobFilterScrim"></div>
           <div id="jobFilterPanel" class="gis-deck nx-collapsible-panel ${S.jobFilterOpen ? '' : 'collapsed'}" style="margin-bottom:10px">
             <div class="nx-sheet-head">
-              <span>🎛️ 채용·일자리 상세 옵션별 조회 조건</span>
+              <span>🎛️ 취준생 맞춤 프리셋 & 채용 상세 조회 조건</span>
               <button type="button" class="icon-btn" id="btnJobFilterClose" style="padding:3px 9px">✕</button>
             </div>
             <div class="nx-sheet-body">
+              <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;margin-bottom:7px;padding-bottom:7px;border-bottom:1px dashed var(--border)">
+                <span style="font-size:11px;font-weight:800;color:#0369a1">🎓 취준생 원클릭 프리셋:</span>
+                <button type="button" class="toggle-pill" data-job-preset="fresher">🎓 신입·인턴 모아보기</button>
+                <button type="button" class="toggle-pill" data-job-preset="bigmid">🏢 대기업·중견 공채</button>
+                <button type="button" class="toggle-pill" data-job-preset="public">🏛️ 공기업·공공기관</button>
+                <button type="button" class="toggle-pill" data-job-preset="urgent">🔥 이번주 마감(D-7)</button>
+                <button type="button" class="toggle-pill" data-job-preset="marked">⭐ 내 관심·지원목록</button>
+              </div>
               <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;margin-bottom:8px;padding-bottom:7px;border-bottom:1px dashed var(--border)">
-                <span style="font-size:11px;font-weight:800;color:var(--muted)">⚡ 빠른 직무 필터:</span>
-                ${['영업', '개발', '보안', '시설', '건설', '생산', '인턴', '연구'].map((kw) => `<button type="button" class="toggle-pill ${S.jobQ === kw ? 'on' : ''}" data-job-kw="${kw}">${kw}</button>`).join('')}
+                <span style="font-size:11px;font-weight:800;color:var(--muted)">⚡ 빠른 직무 키워드:</span>
+                ${['영업', '개발', '보안', '시설', '건설', '생산', '인턴', '연구', '회계', '마케팅'].map((kw) => `<button type="button" class="toggle-pill ${S.jobQ === kw ? 'on' : ''}" data-job-kw="${kw}">${kw}</button>`).join('')}
               </div>
               <div class="nx-opt-grid-2">
                 <label class="nx-opt-field">🏢 기업규모 · 기관유형
                   <select id="fJobCoType" class="select">
                     <option value="" ${S.jobCoType === '' ? 'selected' : ''}>전체 기업·기관</option>
-                    <option value="대기업" ${S.jobCoType === '대기업' ? 'selected' : ''}>대기업</option>
-                    <option value="중견" ${S.jobCoType === '중견' ? 'selected' : ''}>중견기업</option>
+                    <option value="대중견" ${S.jobCoType === '대중견' ? 'selected' : ''}>🏢 대기업 + 중견기업 전체</option>
+                    <option value="대기업" ${S.jobCoType === '대기업' ? 'selected' : ''}>대기업만</option>
+                    <option value="중견" ${S.jobCoType === '중견' ? 'selected' : ''}>중견기업만</option>
                     <option value="공기업" ${S.jobCoType === '공기업' ? 'selected' : ''}>공기업 · 공공기관</option>
                     <option value="외국계" ${S.jobCoType === '외국계' ? 'selected' : ''}>외국계 기업</option>
                     <option value="중소" ${S.jobCoType === '중소' ? 'selected' : ''}>강소 · 중소기업</option>
@@ -14157,9 +14234,10 @@ function renderJobsTab() {
                 <label class="nx-opt-field">🧾 고용형태 · 채용유형
                   <select id="fJobEmpType" class="select">
                     <option value="" ${S.jobEmpType === '' ? 'selected' : ''}>전체 고용형태</option>
+                    <option value="신입인턴" ${S.jobEmpType === '신입인턴' ? 'selected' : ''}>🎓 신입 · 인턴 · 체험형</option>
                     <option value="정규" ${S.jobEmpType === '정규' ? 'selected' : ''}>정규직</option>
                     <option value="계약" ${S.jobEmpType === '계약' ? 'selected' : ''}>계약직 · 기간제</option>
-                    <option value="인턴" ${S.jobEmpType === '인턴' ? 'selected' : ''}>인턴 · 체험형</option>
+                    <option value="인턴" ${S.jobEmpType === '인턴' ? 'selected' : ''}>인턴만</option>
                     <option value="경력" ${S.jobEmpType === '경력' ? 'selected' : ''}>경력직</option>
                   </select>
                 </label>
@@ -14188,10 +14266,16 @@ function renderJobsTab() {
 
       <div class="table-wrap">
         <table class="data-table">
-          <thead><tr><th>구분 · 기업규모</th><th>기업/기관명 · 채용제목</th><th>유형 · 대상</th><th>기간 · 마감</th><th>B2B 연동</th></tr></thead>
+          <thead><tr><th>구분 · 기업규모</th><th>기업/기관명 · 채용제목</th><th>유형 · 대상</th><th>기간 · 마감</th><th>취준생 편의 · 연동</th></tr></thead>
           <tbody>
             ${S.jobLoading ? '<tr><td colspan="5" style="text-align:center;padding:28px;color:var(--muted)">⏳ 고용24 · 공공채용 실시간 데이터 불러오는 중…</td></tr>'
-              : (pageRows.map((x, idx) => `
+              : (pageRows.map((x, idx) => {
+                const absIdx = (S.jobPage - 1) * perPage + idx;
+                const jk = jobKeyOf(x);
+                const mk = S.jobMarks[jk] || '';
+                const mm = markMeta[mk] || markMeta[''];
+                const orgClean = String(x.org || '').replace(/\(주\)|㈜|주식회사/g, '').trim();
+                return `
                 <tr>
                   <td style="white-space:nowrap"><span class="tag tag-corp">${esc(x.coType)}</span><div style="font-size:10.5px;color:var(--muted);margin-top:2px">${esc(x.src)}</div></td>
                   <td>
@@ -14204,10 +14288,15 @@ function renderJobsTab() {
                     <div style="font-size:10.5px;color:var(--muted)">${esc(x.startDate ? `${x.startDate}~` : '')}${esc(x.endDate || '-')}</div>
                   </td>
                   <td style="white-space:nowrap">
-                    <button type="button" class="btn btn-sm" data-job-corp="${esc(x.org)}" title="12만 기업분석 DB에서 재무·매출 조회">🏢 기업</button>
-                    <button type="button" class="btn btn-sm" data-job-pipe="${(S.jobPage - 1) * perPage + idx}" title="파이프라인 담기">+CRM</button>
+                    <button type="button" class="btn btn-sm ${mm.cls}" data-job-mark="${absIdx}" style="padding:3px 6px;font-size:11px" title="관심 → 지원완료 순환 체크">${mm.lbl}</button>
+                    <a href="https://www.saramin.co.kr/zf_user/search?searchword=${encodeURIComponent(orgClean)}" target="_blank" rel="noopener" class="btn btn-sm" style="padding:3px 6px;font-size:11px" title="사람인에서 ${esc(orgClean)} 검색">🔵</a>
+                    <a href="https://www.jobplanet.co.kr/search?query=${encodeURIComponent(orgClean)}" target="_blank" rel="noopener" class="btn btn-sm" style="padding:3px 6px;font-size:11px" title="잡플래닛 기업리뷰·연봉 확인">⭐리뷰</a>
+                    <button type="button" class="btn btn-sm" data-job-ics="${absIdx}" style="padding:3px 6px;font-size:11px" title="마감일 캘린더(.ics) 등록">📅</button>
+                    <button type="button" class="btn btn-sm" data-job-corp="${esc(x.org)}" style="padding:3px 6px;font-size:11px" title="12만 기업분석 DB에서 재무·매출 조회">🏢</button>
+                    <button type="button" class="btn btn-sm" data-job-pipe="${absIdx}" style="padding:3px 6px;font-size:11px" title="파이프라인 담기">+CRM</button>
                   </td>
-                </tr>`).join('') || '<tr><td colspan="5" style="text-align:center;padding:24px;color:var(--muted)">조건에 맞는 채용·일자리 정보가 없습니다.</td></tr>')}
+                </tr>`;
+              }).join('') || '<tr><td colspan="5" style="text-align:center;padding:24px;color:var(--muted)">조건에 맞는 채용·일자리 정보가 없습니다.</td></tr>')}
           </tbody>
         </table>
       </div>
@@ -14234,7 +14323,7 @@ function renderJobsTab() {
   $('jobFilterScrim')?.addEventListener('click', () => toggleJobFilter(false));
   $('btnJobSheetApply')?.addEventListener('click', () => toggleJobFilter(false));
   const resetJob = () => {
-    S.jobQ = ''; S.jobCoType = ''; S.jobEmpType = ''; S.jobUrgent = ''; S.jobSort = 'deadline'; S.jobPage = 1;
+    S.jobQ = ''; S.jobCoType = ''; S.jobEmpType = ''; S.jobUrgent = ''; S.jobOnlyMarked = false; S.jobSort = 'deadline'; S.jobPage = 1;
     renderJobsTab();
   };
   $('btnJobReset')?.addEventListener('click', resetJob);
@@ -14243,7 +14332,7 @@ function renderJobsTab() {
   $('mainStage').querySelectorAll('[data-job-sub]').forEach((b) => {
     b.addEventListener('click', () => {
       S.jobSub = b.dataset.jobSub;
-      S.jobCoType = ''; S.jobEmpType = ''; S.jobUrgent = ''; S.jobPage = 1;
+      S.jobCoType = ''; S.jobEmpType = ''; S.jobUrgent = ''; S.jobOnlyMarked = false; S.jobPage = 1;
       if (S.jobSub === 'jobdict' && !S.jobQ) S.jobQ = '개발';
       fetchJobsLive();
     });
@@ -14258,10 +14347,25 @@ function renderJobsTab() {
     if (e.key === 'Enter' && S.jobSub === 'jobdict') { S.jobQ = e.target.value.trim(); fetchJobsLive(); }
   });
   $('btnJobDictSearch')?.addEventListener('click', () => { S.jobQ = ($('fJobQ')?.value || '').trim(); fetchJobsLive(); });
+  $('btnJobQFresher')?.addEventListener('click', () => { S.jobEmpType = S.jobEmpType === '신입인턴' ? '' : '신입인턴'; S.jobPage = 1; renderJobsTab(); });
   $('btnJobQBig')?.addEventListener('click', () => { S.jobCoType = S.jobCoType === '대기업' ? '' : '대기업'; S.jobPage = 1; renderJobsTab(); });
   $('btnJobQMid')?.addEventListener('click', () => { S.jobCoType = S.jobCoType === '중견' ? '' : '중견'; S.jobPage = 1; renderJobsTab(); });
   $('btnJobQPub')?.addEventListener('click', () => { S.jobCoType = S.jobCoType === '공기업' ? '' : '공기업'; S.jobPage = 1; renderJobsTab(); });
   $('btnJobQ7d')?.addEventListener('click', () => { S.jobUrgent = S.jobUrgent === '7d' ? '' : '7d'; S.jobPage = 1; renderJobsTab(); });
+  $('btnJobQMarked')?.addEventListener('click', () => { S.jobOnlyMarked = !S.jobOnlyMarked; S.jobPage = 1; renderJobsTab(); });
+  $('kpiJobMarked')?.addEventListener('click', () => { S.jobOnlyMarked = !S.jobOnlyMarked; S.jobPage = 1; renderJobsTab(); });
+  $('mainStage').querySelectorAll('[data-job-preset]').forEach((b) => {
+    b.addEventListener('click', () => {
+      const k = b.dataset.jobPreset;
+      S.jobCoType = ''; S.jobEmpType = ''; S.jobUrgent = ''; S.jobOnlyMarked = false; S.jobSort = 'deadline';
+      if (k === 'fresher') { S.jobEmpType = '신입인턴'; S.jobUrgent = 'open'; toast('🎓 신입·인턴 모아보기 적용'); }
+      else if (k === 'bigmid') { S.jobCoType = '대중견'; S.jobUrgent = 'open'; toast('🏢 대기업·중견 공채 필터 적용'); }
+      else if (k === 'public') { S.jobCoType = '공기업'; S.jobUrgent = 'open'; toast('🏛️ 공기업·공공기관 필터 적용'); }
+      else if (k === 'urgent') { S.jobUrgent = '7d'; toast('🔥 이번주 마감 임박(D-7) 필터 적용'); }
+      else if (k === 'marked') { S.jobOnlyMarked = true; toast('⭐ 내 관심·지원 공고 목록 보기'); }
+      S.jobPage = 1; renderJobsTab();
+    });
+  });
   $('mainStage').querySelectorAll('[data-job-kw]').forEach((b) => {
     b.addEventListener('click', () => { S.jobQ = S.jobQ === b.dataset.jobKw ? '' : b.dataset.jobKw; S.jobPage = 1; renderJobsTab(); });
   });
@@ -14274,10 +14378,30 @@ function renderJobsTab() {
   $('btnJobCsv')?.addEventListener('click', () => {
     downloadCsv(
       `채용일자리_${S.jobSub}_${getTodayKstIso()}.csv`,
-      ['출처', '기업규모', '기업/기관명', '채용제목', '유형', '시작일', '마감일', '링크'],
-      filtered.map((x) => [x.src, x.coType, x.org, x.title, x.empType, x.startDate, x.endDate, x.url])
+      ['출처', '기업규모', '기업/기관명', '채용제목', '유형', '시작일', '마감일', '지원상태', '링크'],
+      filtered.map((x) => [x.src, x.coType, x.org, x.title, x.empType, x.startDate, x.endDate, S.jobMarks[jobKeyOf(x)] || '', x.url])
     );
     toast(`📥 채용·일자리 ${fmt(filtered.length)}건 CSV 다운로드 완료!`);
+  });
+  $('mainStage').querySelectorAll('[data-job-mark]').forEach((b) => {
+    b.addEventListener('click', () => {
+      const x = filtered[Number(b.dataset.jobMark)];
+      if (!x) return;
+      const jk = jobKeyOf(x);
+      const cur = S.jobMarks[jk] || '';
+      const next = cur === '' ? 'star' : (cur === 'star' ? 'applied' : '');
+      if (next) S.jobMarks[jk] = next;
+      else delete S.jobMarks[jk];
+      saveJobMarks();
+      toast(next === 'star' ? `⭐ [${x.org}] 관심 공고로 저장` : (next === 'applied' ? `📝 [${x.org}] 지원완료로 체크!` : '관심·지원 표시 해제'));
+      renderJobsTab();
+    });
+  });
+  $('mainStage').querySelectorAll('[data-job-ics]').forEach((b) => {
+    b.addEventListener('click', () => {
+      const x = filtered[Number(b.dataset.jobIcs)];
+      if (x) { downloadJobIcs(x); toast(`📅 [${x.org}] 마감일 캘린더(.ics) 저장 완료!`); }
+    });
   });
   $('mainStage').querySelectorAll('[data-job-corp]').forEach((b) => {
     b.addEventListener('click', () => {

@@ -1,5 +1,5 @@
-const CACHE = 'nexusone-pro-v52';
-const SHELL = ['./', './index.html', './manual.html', './styles.css?v=44', './app.js?v=52', './manifest.json', './vendor/leaflet.css', './vendor/leaflet.min.js'];
+const CACHE = 'nexusone-pro-v53';
+const SHELL = ['./', './index.html', './manual.html', './styles.css?v=44', './app.js?v=53', './manifest.json', './vendor/leaflet.css', './vendor/leaflet.min.js'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));

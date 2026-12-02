@@ -14286,8 +14286,56 @@ function renderAptTrendPanelHtml(filtered) {
       </svg>`;
   }
 
+  // 3) Price-band histogram (clickable -> S.aptPriceRange)
+  const priceBuckets = [
+    { k: 'u5', lbl: '5억↓', cnt: 0, c: '#0ea5e9' },
+    { k: '5-10', lbl: '5~10억', cnt: 0, c: '#10b981' },
+    { k: '10-15', lbl: '10~15억', cnt: 0, c: '#f59e0b' },
+    { k: '15-25', lbl: '15~25억', cnt: 0, c: '#ec4899' },
+    { k: '25+', lbl: '25억+', cnt: 0, c: '#7c3aed' },
+  ];
+  const byUmd = new Map();
+  for (const x of filtered) {
+    if (x.amtEok <= 5) priceBuckets[0].cnt++;
+    else if (x.amtEok <= 10) priceBuckets[1].cnt++;
+    else if (x.amtEok <= 15) priceBuckets[2].cnt++;
+    else if (x.amtEok <= 25) priceBuckets[3].cnt++;
+    else priceBuckets[4].cnt++;
+    const u = x.umdNm || '-';
+    if (!byUmd.has(u)) byUmd.set(u, { u, sum: 0, cnt: 0 });
+    const um = byUmd.get(u); um.sum += x.amtEok; um.cnt++;
+  }
+  const maxPB = Math.max(1, ...priceBuckets.map((b) => b.cnt));
+  const topUmds = Array.from(byUmd.values()).sort((a, b) => b.cnt - a.cnt).slice(0, 6);
+
+  // 4) Area (m2) vs Price (Eok) Scatter SVG (color by buildYear)
+  const validPts = filtered.filter((x) => x.areaM2 > 0 && x.amtEok > 0).slice(0, 140);
+  let scatterSvg = '';
+  if (validPts.length >= 2) {
+    const SW = 400, SH = 118, sL = 34, sR = 10, sT = 10, sB = 20;
+    const minA = Math.min(...validPts.map((x) => x.areaM2)), maxA = Math.max(...validPts.map((x) => x.areaM2));
+    const minP = Math.min(...validPts.map((x) => x.amtEok)), maxP = Math.max(...validPts.map((x) => x.amtEok));
+    const spanA = Math.max(10, maxA - minA), spanP = Math.max(1, maxP - minP);
+    scatterSvg = `
+      <svg viewBox="0 0 ${SW} ${SH}" style="width:100%;height:118px;display:block">
+        <line x1="${sL}" y1="${sT}" x2="${SW - sR}" y2="${sT}" stroke="var(--border)" stroke-dasharray="3 3"/>
+        <line x1="${sL}" y1="${SH - sB}" x2="${SW - sR}" y2="${SH - sB}" stroke="var(--border)"/>
+        <text x="2" y="${sT + 4}" font-size="9" fill="var(--muted)">${maxP.toFixed(0)}억</text>
+        <text x="2" y="${SH - sB}" font-size="9" fill="var(--muted)">${minP.toFixed(0)}억</text>
+        <text x="${sL}" y="${SH - 5}" font-size="9" fill="var(--muted)">${Math.round(minA)}㎡</text>
+        <text x="${SW - sR}" y="${SH - 5}" text-anchor="end" font-size="9" fill="var(--muted)">${Math.round(maxA)}㎡</text>
+        ${validPts.map((x) => {
+          const idx = filtered.indexOf(x);
+          const cx = sL + ((x.areaM2 - minA) / spanA) * (SW - sL - sR);
+          const cy = sT + (1 - (x.amtEok - minP) / spanP) * (SH - sT - sB);
+          const col = x.buildYear >= 2020 ? '#059669' : (x.buildYear >= 2010 ? '#4f46e5' : '#f59e0b');
+          return `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="3.6" fill="${col}" fill-opacity="0.78" stroke="#fff" stroke-width="0.9" style="cursor:pointer" data-apt-dot="${idx}"><title>${esc(x.aptNm)} · ${x.areaM2}㎡ · ${x.amtEok}억 · ${x.floor}층 (${x.buildYear || '-'}년)</title></circle>`;
+        }).join('')}
+      </svg>`;
+  }
+
   return `
-    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px;margin-bottom:10px">
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(265px,1fr));gap:10px;margin-bottom:10px">
       <div class="domain-box" style="padding:9px 11px">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px">
           <span style="font-size:11.5px;font-weight:800">📈 일자별 평균 거래가 추이 (최근 ${series.length}일)</span>
@@ -14295,14 +14343,47 @@ function renderAptTrendPanelHtml(filtered) {
         </div>
         ${svgHtml || '<div style="font-size:11.5px;color:var(--muted);padding:18px 0;text-align:center">일자 2일 이상일 때 추이 차트 표시</div>'}
       </div>
+
+      <div class="domain-box" style="padding:9px 11px">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+          <span style="font-size:11.5px;font-weight:800">💰 가격대별 거래 분포 (클릭 필터)</span>
+          <span style="font-size:10.5px;color:var(--muted)">총 ${fmt(filtered.length)}건</span>
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(5,1fr);gap:6px;align-items:end;height:102px;padding-top:12px">
+          ${priceBuckets.map((b) => {
+            const h = Math.max(8, Math.round((b.cnt / maxPB) * 72));
+            const pct = filtered.length ? Math.round((b.cnt / filtered.length) * 100) : 0;
+            const on = S.aptPriceRange === b.k;
+            return `
+            <div data-apt-pband="${b.k}" style="display:flex;flex-direction:column;align-items:center;gap:3px;cursor:pointer;padding:2px;border-radius:7px;${on ? 'background:rgba(236,72,153,.14);outline:1.5px solid #ec4899' : ''}" title="${b.lbl}: ${b.cnt}건 (${pct}%) — 클릭하여 필터">
+              <span style="font-size:10px;font-weight:800;color:${b.cnt ? b.c : 'var(--muted)'}">${b.cnt}</span>
+              <div style="width:100%;max-width:28px;height:${h}px;border-radius:5px 5px 2px 2px;background:${b.cnt ? b.c : 'var(--border)'}"></div>
+              <span style="font-size:9.5px;font-weight:700;color:var(--muted);white-space:nowrap">${b.lbl}</span>
+            </div>`;
+          }).join('')}
+        </div>
+      </div>
+
+      <div class="domain-box" style="padding:9px 11px">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;gap:4px;flex-wrap:wrap">
+          <span style="font-size:11.5px;font-weight:800">📐 전용면적 × 거래금액 산점도</span>
+          <span style="font-size:9.5px;color:var(--muted)"><b style="color:#059669">●신축</b> <b style="color:#4f46e5">●준신축</b> <b style="color:#f59e0b">●구축</b></span>
+        </div>
+        ${scatterSvg || '<div style="font-size:11.5px;color:var(--muted);padding:18px 0;text-align:center">거래 2건 이상일 때 산점도 표시</div>'}
+      </div>
+
       <div class="domain-box" style="padding:9px 11px">
         <div style="font-size:11.5px;font-weight:800;margin-bottom:6px">🏆 거래량 TOP 5 단지 (클릭 시 단지 필터)</div>
         ${topApts.map((a) => `
           <div class="bar-row" data-apt-quick="${esc(a.nm)}" style="cursor:pointer;margin:4px 0" title="클릭하여 ${esc(a.nm)} 거래만 보기">
-            <span style="min-width:105px;max-width:125px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:700;font-size:11.5px">${esc(a.nm)}</span>
+            <span style="min-width:100px;max-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:700;font-size:11.5px">${esc(a.nm)}</span>
             <div class="bar-track"><div class="bar-fill" style="width:${Math.round((a.cnt / maxCnt) * 100)}%;background:linear-gradient(90deg,#ec4899,#f43f5e)"></div></div>
-            <span style="white-space:nowrap;font-size:11px;font-weight:800;color:#e11d48">${a.cnt}건 <span style="color:var(--muted);font-weight:600">(최고 ${a.maxEok}억)</span></span>
+            <span style="white-space:nowrap;font-size:11px;font-weight:800;color:#e11d48">${a.cnt}건 <span style="color:var(--muted);font-weight:600">(${a.maxEok}억)</span></span>
           </div>`).join('')}
+        ${topUmds.length ? `
+          <div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:6px;padding-top:5px;border-top:1px dashed var(--border)">
+            ${topUmds.map((u) => `<button type="button" class="sgg-sido-chip ${S.aptQ === u.u ? 'active' : ''}" data-apt-quick="${esc(u.u)}" style="padding:2px 7px;font-size:10px">${esc(u.u)} ${(u.sum / u.cnt).toFixed(1)}억</button>`).join('')}
+          </div>` : ''}
       </div>
     </div>`;
 }
@@ -14577,6 +14658,20 @@ function renderAptTradeTab() {
       S.aptQ = S.aptQ === el.dataset.aptQuick ? '' : el.dataset.aptQuick;
       S.aptPage = 1;
       renderAptTradeTab();
+    });
+  });
+  $('mainStage').querySelectorAll('[data-apt-pband]').forEach((el) => {
+    el.addEventListener('click', () => {
+      S.aptPriceRange = S.aptPriceRange === el.dataset.aptPband ? '' : el.dataset.aptPband;
+      S.aptPage = 1;
+      renderAptTradeTab();
+    });
+  });
+  $('mainStage').querySelectorAll('[data-apt-dot]').forEach((dot) => {
+    dot.addEventListener('click', () => {
+      const idx = Number(dot.dataset.aptDot);
+      const tr = $('mainStage').querySelector(`tr[data-apt-idx="${idx}"]`);
+      if (tr) tr.click();
     });
   });
   $('mainStage').querySelectorAll('[data-apt-pipe]').forEach((b) => {
@@ -14881,6 +14976,144 @@ function downloadJobIcs(job) {
   setTimeout(() => URL.revokeObjectURL(a.href), 1500);
 }
 
+function renderJobVisualDeckHtml(filtered) {
+  if (!filtered || filtered.length < 2 || S.jobSub === 'jobdict') return '';
+  const total = filtered.length;
+
+  // 1) Deadline Timeline Buckets
+  const dBuckets = [
+    { k: '7d', lbl: 'D-Day', cnt: 0, c: '#dc2626' },
+    { k: '7d', lbl: '1~3일', cnt: 0, c: '#ea580c' },
+    { k: '7d', lbl: '4~7일', cnt: 0, c: '#f59e0b' },
+    { k: 'open', lbl: '8~14일', cnt: 0, c: '#0284c7' },
+    { k: 'open', lbl: '15일+', cnt: 0, c: '#64748b' },
+  ];
+  // 2) Company Scale Donut
+  const coSlices = [
+    { k: '대기업', lbl: '대기업', cnt: 0, c: '#2563eb' },
+    { k: '중견', lbl: '중견기업', cnt: 0, c: '#7c3aed' },
+    { k: '공기업', lbl: '공기업·공공', cnt: 0, c: '#059669' },
+    { k: '외국계', lbl: '외국계', cnt: 0, c: '#ec4899' },
+    { k: '중소', lbl: '강소·기타', cnt: 0, c: '#94a3b8' },
+  ];
+  // 3) Employment Type Bars
+  const empBars = [
+    { k: '신입인턴', lbl: '🎓 신입·인턴', cnt: 0, c: '#059669' },
+    { k: '정규', lbl: '💼 정규직', cnt: 0, c: '#2563eb' },
+    { k: '계약', lbl: '📄 계약·기간제', cnt: 0, c: '#d97706' },
+    { k: '경력', lbl: '⭐ 경력직', cnt: 0, c: '#7c3aed' },
+  ];
+  // 4) Top Recruiting Orgs
+  const byOrg = new Map();
+
+  for (const x of filtered) {
+    if (x.dday !== null && x.dday >= 0) {
+      if (x.dday === 0) dBuckets[0].cnt++;
+      else if (x.dday <= 3) dBuckets[1].cnt++;
+      else if (x.dday <= 7) dBuckets[2].cnt++;
+      else if (x.dday <= 14) dBuckets[3].cnt++;
+      else dBuckets[4].cnt++;
+    } else {
+      dBuckets[4].cnt++;
+    }
+    const ct = String(x.coType || '');
+    if (ct.includes('대기업')) coSlices[0].cnt++;
+    else if (ct.includes('중견')) coSlices[1].cnt++;
+    else if (/공기업|공공/.test(ct)) coSlices[2].cnt++;
+    else if (ct.includes('외국')) coSlices[3].cnt++;
+    else coSlices[4].cnt++;
+
+    const et = `${x.empType || ''} ${x.title || ''}`;
+    if (/신입|인턴|수습|체험/.test(et)) empBars[0].cnt++;
+    if (et.includes('정규')) empBars[1].cnt++;
+    if (/계약|기간제/.test(et)) empBars[2].cnt++;
+    if (et.includes('경력')) empBars[3].cnt++;
+
+    const org = String(x.org || '-').trim();
+    byOrg.set(org, (byOrg.get(org) || 0) + 1);
+  }
+
+  const maxDB = Math.max(1, ...dBuckets.map((b) => b.cnt));
+  const topOrgs = Array.from(byOrg.entries()).sort((a, b) => b[1] - a[1]).slice(0, 5);
+  const maxOrgCnt = Math.max(1, ...topOrgs.map((o) => o[1]));
+
+  // Donut SVG math (R=34, C=2*PI*34 ≈ 213.63)
+  const R = 34, C = 2 * Math.PI * R;
+  let offset = 0;
+  const donutSegs = coSlices.filter((s) => s.cnt > 0).map((s) => {
+    const len = (s.cnt / total) * C;
+    const seg = `<circle cx="46" cy="46" r="${R}" fill="none" stroke="${s.c}" stroke-width="13" stroke-dasharray="${len.toFixed(1)} ${(C - len).toFixed(1)}" stroke-dashoffset="${(-offset).toFixed(1)}" transform="rotate(-90 46 46)"><title>${s.lbl}: ${s.cnt}건 (${Math.round((s.cnt / total) * 100)}%)</title></circle>`;
+    offset += len;
+    return seg;
+  }).join('');
+
+  return `
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:10px;margin-bottom:10px">
+      <div class="domain-box" style="padding:9px 11px">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+          <span style="font-size:11.5px;font-weight:800">⏰ 마감일 타임라인 분포 (클릭 필터)</span>
+          <span style="font-size:10.5px;color:#dc2626;font-weight:700">D-7 이내 ${dBuckets[0].cnt + dBuckets[1].cnt + dBuckets[2].cnt}건</span>
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(5,1fr);gap:6px;align-items:end;height:96px;padding-top:10px">
+          ${dBuckets.map((b) => {
+            const h = Math.max(8, Math.round((b.cnt / maxDB) * 66));
+            return `
+            <div data-job-viz-urg="${b.k}" style="display:flex;flex-direction:column;align-items:center;gap:3px;cursor:pointer" title="${b.lbl}: ${b.cnt}건 — 클릭하여 필터">
+              <span style="font-size:10px;font-weight:800;color:${b.cnt ? b.c : 'var(--muted)'}">${b.cnt}</span>
+              <div style="width:100%;max-width:26px;height:${h}px;border-radius:5px 5px 2px 2px;background:${b.cnt ? b.c : 'var(--border)'}"></div>
+              <span style="font-size:9.5px;font-weight:700;color:var(--muted);white-space:nowrap">${b.lbl}</span>
+            </div>`;
+          }).join('')}
+        </div>
+      </div>
+
+      <div class="domain-box" style="padding:9px 11px">
+        <div style="font-size:11.5px;font-weight:800;margin-bottom:4px">🏢 기업규모별 비중 (클릭 시 규모 필터)</div>
+        <div style="display:flex;align-items:center;gap:10px">
+          <svg width="92" height="92" viewBox="0 0 92 92" style="flex-shrink:0">
+            <circle cx="46" cy="46" r="${R}" fill="none" stroke="var(--border)" stroke-width="13"/>
+            ${donutSegs}
+            <text x="46" y="44" text-anchor="middle" font-size="13" font-weight="900" fill="var(--text)">${total}</text>
+            <text x="46" y="56" text-anchor="middle" font-size="8.5" font-weight="700" fill="var(--muted)">공고</text>
+          </svg>
+          <div style="flex:1;display:flex;flex-direction:column;gap:3px;font-size:11px">
+            ${coSlices.filter((s) => s.cnt > 0).map((s) => `
+              <div data-job-viz-co="${s.k}" style="display:flex;justify-content:space-between;align-items:center;cursor:pointer;padding:1px 4px;border-radius:5px;${S.jobCoType === s.k ? 'background:var(--c-corp-bg);font-weight:800' : ''}">
+                <span style="display:inline-flex;align-items:center;gap:5px"><span class="ml-dot" style="background:${s.c}"></span>${s.lbl}</span>
+                <b>${s.cnt} <span style="color:var(--muted);font-weight:600">(${Math.round((s.cnt / total) * 100)}%)</span></b>
+              </div>`).join('')}
+          </div>
+        </div>
+      </div>
+
+      <div class="domain-box" style="padding:9px 11px">
+        <div style="font-size:11.5px;font-weight:800;margin-bottom:6px">🧾 고용형태 · 대상 분포 (클릭 필터)</div>
+        ${empBars.map((e) => {
+          const pct = Math.round((e.cnt / total) * 100);
+          return `
+          <div class="bar-row" data-job-viz-emp="${e.k}" style="cursor:pointer;margin:5px 0;${S.jobEmpType === e.k ? 'font-weight:800' : ''}" title="${e.lbl}: ${e.cnt}건 (${pct}%)">
+            <span style="min-width:86px;font-size:11px;font-weight:700">${e.lbl}</span>
+            <div class="bar-track"><div class="bar-fill" style="width:${Math.max(4, pct)}%;background:${e.c}"></div></div>
+            <span style="min-width:54px;text-align:right;font-size:11px;font-weight:800;color:${e.c}">${e.cnt}건</span>
+          </div>`;
+        }).join('')}
+      </div>
+
+      <div class="domain-box" style="padding:9px 11px">
+        <div style="font-size:11.5px;font-weight:800;margin-bottom:6px">🔥 다수 공고 진행 기업 TOP 5 (클릭 연동)</div>
+        ${topOrgs.map(([org, cnt]) => {
+          const orgShort = org.replace(/\(주\)|㈜|주식회사/g, '').trim();
+          return `
+          <div class="bar-row" data-job-kw="${esc(orgShort)}" style="cursor:pointer;margin:4px 0" title="클릭하여 ${esc(orgShort)} 공고만 보기 + 9대 포털 자동 연동">
+            <span style="min-width:95px;max-width:115px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:700;font-size:11px">${esc(orgShort)}</span>
+            <div class="bar-track"><div class="bar-fill" style="width:${Math.round((cnt / maxOrgCnt) * 100)}%;background:linear-gradient(90deg,#0284c7,#38bdf8)"></div></div>
+            <span style="white-space:nowrap;font-size:11px;font-weight:800;color:#0284c7">${cnt}건</span>
+          </div>`;
+        }).join('')}
+      </div>
+    </div>`;
+}
+
 function renderJobsTab() {
   if (S.jobLoadedSub !== S.jobSub && !S.jobLoading) {
     fetchJobsLive();
@@ -14974,6 +15207,8 @@ function renderJobsTab() {
         <div class="domain-box" style="padding:8px 10px"><div style="font-size:11px;color:var(--muted)">🔥 7일 이내 마감임박</div><b style="font-size:15px;color:#dc2626">${fmt(urgentCnt)}건</b></div>
         <div class="domain-box" style="padding:8px 10px;cursor:pointer" id="kpiJobMarked" title="클릭하여 내 관심·지원 공고만 보기"><div style="font-size:11px;color:var(--muted)">⭐ 내 관심 · 지원 체크</div><b style="font-size:15px;color:#059669">${fmt(markedCnt)}건</b></div>
       </div>
+
+      ${!S.jobLoading ? renderJobVisualDeckHtml(filtered) : ''}
 
       <div class="nx-filter-bar">
         <input id="fJobQ" class="input nx-q-inp" value="${esc(S.jobQ)}" placeholder="${S.jobSub === 'jobdict' ? '🔍 직업 키워드 입력 후 Enter (예: 개발, 보안, 영업, 건축)' : '🔍 기업명 · 채용제목 · 직무 입력 (상단 사람인·인크루트 등 포털 자동 연동!)'}" />
@@ -15163,6 +15398,15 @@ function renderJobsTab() {
   });
   $('mainStage').querySelectorAll('[data-job-kw]').forEach((b) => {
     b.addEventListener('click', () => { S.jobQ = S.jobQ === b.dataset.jobKw ? '' : b.dataset.jobKw; S.jobPage = 1; renderJobsTab(); });
+  });
+  $('mainStage').querySelectorAll('[data-job-viz-co]').forEach((el) => {
+    el.addEventListener('click', () => { S.jobCoType = S.jobCoType === el.dataset.jobVizCo ? '' : el.dataset.jobVizCo; S.jobPage = 1; renderJobsTab(); });
+  });
+  $('mainStage').querySelectorAll('[data-job-viz-emp]').forEach((el) => {
+    el.addEventListener('click', () => { S.jobEmpType = S.jobEmpType === el.dataset.jobVizEmp ? '' : el.dataset.jobVizEmp; S.jobPage = 1; renderJobsTab(); });
+  });
+  $('mainStage').querySelectorAll('[data-job-viz-urg]').forEach((el) => {
+    el.addEventListener('click', () => { S.jobUrgent = S.jobUrgent === el.dataset.jobVizUrg ? '' : el.dataset.jobVizUrg; S.jobPage = 1; renderJobsTab(); });
   });
   $('fJobCoType')?.addEventListener('change', (e) => { S.jobCoType = e.target.value; S.jobPage = 1; renderJobsTab(); });
   $('fJobEmpType')?.addEventListener('change', (e) => { S.jobEmpType = e.target.value; S.jobPage = 1; renderJobsTab(); });

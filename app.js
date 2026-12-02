@@ -164,7 +164,7 @@ const SALES_PACKAGES = {
     label: '🟣 PREMIUM',
     priceMan: 119,
     sub: '5대 도메인 전체 (크몽 119만원)',
-    tabs: { overview: true, corp: true, bid: true, sbiz: true, seedmap: true, realestate: true, hub: true },
+    tabs: { overview: true, corp: true, bid: true, sbiz: true, seedmap: true, realestate: true, apttrade: true, jobs: true, hub: true },
     features: { bidDetail: true, bidSim: true, bidAwards: true, bidPartners: true, bidA4: true, bid1km: true },
     appLinks: { showSection: false, corp: false, bid: false, sbiz: false, re: false },
   },
@@ -172,7 +172,7 @@ const SALES_PACKAGES = {
     label: '👑 ENTERPRISE / 마스터',
     priceMan: 250,
     sub: '화이트라벨 B2B · 5대 도메인+개별앱 (250만원+)',
-    tabs: { overview: true, corp: true, bid: true, sbiz: true, seedmap: true, realestate: true, hub: true },
+    tabs: { overview: true, corp: true, bid: true, sbiz: true, seedmap: true, realestate: true, apttrade: true, jobs: true, hub: true },
     features: { bidDetail: true, bidSim: true, bidAwards: true, bidPartners: true, bidA4: true, bid1km: true },
     appLinks: { showSection: true, corp: true, bid: true, sbiz: true, re: true },
   },
@@ -1373,6 +1373,12 @@ function applyAdminConfig(rerender = false) {
   const cfg = S.admin || defaultAdminConfig();
   if (cfg.tabs && cfg.tabs.seedmap === undefined) {
     cfg.tabs.seedmap = !S.isBuyerMode || cfg.pkg === 'enterprise' || cfg.pkg === 'premium';
+  }
+  if (cfg.tabs && cfg.tabs.apttrade === undefined) {
+    cfg.tabs.apttrade = !S.isBuyerMode || cfg.pkg === 'enterprise' || cfg.pkg === 'premium';
+  }
+  if (cfg.tabs && cfg.tabs.jobs === undefined) {
+    cfg.tabs.jobs = !S.isBuyerMode || cfg.pkg === 'enterprise' || cfg.pkg === 'premium';
   }
   const enabledTabs = Object.keys(cfg.tabs).filter((k) => cfg.tabs[k]);
   if (!enabledTabs.length) { cfg.tabs.bid = true; enabledTabs.push('bid'); }
@@ -3864,6 +3870,15 @@ const S = {
   sbizSplitView: true, sbizMapExpanded: false, sbizViewportSync: false, sbizInViewIdx: [],
   // RealEstate filters
   reSub: 'apt', reQ: '', reArea: '', myScore: 55, myBudgetEok: 8,
+  // Apartment Real Transaction (🏢 아파트 실거래가 PRO · RTMSDataSvcAptTradeDev)
+  aptSido: '서울특별시', aptLawd: '11680', aptYm: '', aptMonths: 1, aptQ: '',
+  aptAreaRange: '', aptPriceRange: '', aptBuildRange: '', aptDealType: '', aptBuyerType: '',
+  aptHideCancel: true, aptSort: 'dateDesc', aptFilterOpen: window.innerWidth > 820,
+  aptLoading: false, aptLoadedKey: '', aptItems: [], aptPage: 1,
+  // Jobs & Recruitment (💼 채용·일자리 PRO · 고용24 3종 + 공공/지방공기업 2종)
+  jobSub: 'work24', jobQ: '', jobCoType: '', jobEmpType: '', jobUrgent: '', jobSort: 'deadline',
+  jobFilterOpen: window.innerWidth > 820, jobLoading: false, jobLoadedSub: '',
+  jobItems: [], jobTotal: 0, jobPage: 1,
   // SeedMap (제5 도메인: 🌱 전국 신규인허가 선점 지도 + 현장 방문 CRM)
   seedLoaded: false, seedLoading: false, seedData: null,
   seedView: 'map', // map | list
@@ -4867,6 +4882,8 @@ function renderCurrentTab() {
   else if (S.tab === 'sbiz') renderSbizTab();
   else if (S.tab === 'seedmap') renderSeedmapTab();
   else if (S.tab === 'realestate') renderRealEstateTab();
+  else if (S.tab === 'apttrade') renderAptTradeTab();
+  else if (S.tab === 'jobs') renderJobsTab();
   else if (S.tab === 'hub') renderHubTab();
 }
 
@@ -13535,6 +13552,749 @@ async function refreshLiveRealEstate() {
 }
 
 // =========================================================================
+// TAB 7: 🏢 아파트 실거래가 PRO (국토부 RTMSDataSvcAptTradeDev 실시간 상세 조회)
+// =========================================================================
+const APT_LAWD_BY_SIDO = {
+  '서울특별시': [
+    ['11680', '강남구'], ['11650', '서초구'], ['11710', '송파구'], ['11740', '강동구'], ['11170', '용산구'],
+    ['11200', '성동구'], ['11440', '마포구'], ['11470', '양천구'], ['11560', '영등포구'], ['11590', '동작구'],
+    ['11215', '광진구'], ['11110', '종로구'], ['11140', '중구'], ['11230', '동대문구'], ['11260', '중랑구'],
+    ['11290', '성북구'], ['11305', '강북구'], ['11320', '도봉구'], ['11350', '노원구'], ['11380', '은평구'],
+    ['11410', '서대문구'], ['11500', '강서구'], ['11530', '구로구'], ['11545', '금천구'], ['11620', '관악구'],
+  ],
+  '경기도': [
+    ['41135', '성남시 분당구'], ['41131', '성남시 수정구'], ['41133', '성남시 중원구'], ['41290', '과천시'],
+    ['41117', '수원시 영통구'], ['41111', '수원시 장안구'], ['41115', '수원시 팔달구'], ['41465', '용인시 수지구'],
+    ['41463', '용인시 기흥구'], ['41590', '화성시'], ['41210', '광명시'], ['41450', '하남시'],
+    ['41173', '안양시 동안구'], ['41285', '고양시 일산동구'], ['41287', '고양시 일산서구'], ['41281', '고양시 덕양구'],
+    ['41360', '남양주시'], ['41310', '구리시'], ['41190', '부천시'], ['41570', '김포시'], ['41480', '파주시'],
+    ['41220', '평택시'], ['41390', '시흥시'], ['41273', '안산시 단원구'], ['41150', '의정부시'], ['41430', '의왕시'],
+  ],
+  '인천광역시': [
+    ['28185', '연수구(송도)'], ['28260', '서구(청라·검단)'], ['28237', '부평구'], ['28200', '남동구'],
+    ['28245', '계양구'], ['28177', '미추홀구'], ['28110', '중구(영종)'], ['28140', '동구'],
+  ],
+  '부산광역시': [
+    ['26350', '해운대구'], ['26500', '수영구'], ['26290', '남구'], ['26260', '동래구'],
+    ['26230', '부산진구'], ['26470', '연제구'], ['26440', '강서구'], ['26320', '북구'], ['26710', '기장군'],
+  ],
+  '대구광역시': [
+    ['27260', '수성구'], ['27110', '중구'], ['27290', '달서구'], ['27140', '동구'], ['27230', '북구'], ['27710', '달성군'],
+  ],
+  '대전광역시': [
+    ['30170', '서구'], ['30200', '유성구'], ['30140', '중구'], ['30110', '동구'], ['30230', '대덕구'],
+  ],
+  '광주광역시': [
+    ['29155', '남구'], ['29140', '서구'], ['29200', '광산구'], ['29170', '북구'], ['29110', '동구'],
+  ],
+  '울산광역시': [
+    ['31140', '남구'], ['31110', '중구'], ['31200', '북구'], ['31170', '동구'], ['31710', '울주군'],
+  ],
+  '세종특별자치시': [['36110', '세종특별자치시']],
+  '강원특별자치도': [['51110', '춘천시'], ['51130', '원주시'], ['51150', '강릉시'], ['51210', '속초시']],
+  '충청북도': [['43113', '청주시 흥덕구'], ['43111', '청주시 상당구'], ['43114', '청주시 청원구'], ['43130', '충주시']],
+  '충청남도': [['44133', '천안시 서북구'], ['44131', '천안시 동남구'], ['44200', '아산시'], ['44210', '서산시']],
+  '전북특별자치도': [['52113', '전주시 덕진구'], ['52111', '전주시 완산구'], ['52130', '군산시'], ['52140', '익산시']],
+  '전라남도': [['46130', '여수시'], ['46150', '순천시'], ['46110', '목포시'], ['46170', '나주시']],
+  '경상북도': [['47113', '포항시 북구'], ['47111', '포항시 남구'], ['47190', '구미시'], ['47290', '경산시'], ['47130', '경주시']],
+  '경상남도': [['48123', '창원시 성산구'], ['48121', '창원시 의창구'], ['48250', '김해시'], ['48330', '양산시'], ['48170', '진주시']],
+  '제주특별자치도': [['50110', '제주시'], ['50130', '서귀포시']],
+};
+
+function getRecentDealYms(count = 12) {
+  const out = [];
+  const d = new Date(Date.now() + 9 * 3600 * 1000);
+  let y = d.getUTCFullYear(), m = d.getUTCMonth() + 1;
+  // Default starts from previous month if day <= 3, else current month
+  if (d.getUTCDate() <= 3) { m--; if (m < 1) { m = 12; y--; } }
+  for (let i = 0; i < count; i++) {
+    out.push(`${y}${String(m).padStart(2, '0')}`);
+    m--;
+    if (m < 1) { m = 12; y--; }
+  }
+  return out;
+}
+
+async function fetchAptTradeLive() {
+  if (S.aptLoading) return;
+  const ymsAll = getRecentDealYms(12);
+  if (!S.aptYm) S.aptYm = ymsAll[0];
+  const lawd = String(S.aptLawd || '11680').replace(/\D/g, '').slice(0, 5);
+  if (lawd.length !== 5) { toast('5자리 법정동 시군구코드를 선택하세요.'); return; }
+
+  const startIdx = Math.max(0, ymsAll.indexOf(S.aptYm));
+  const targetYms = ymsAll.slice(startIdx, startIdx + Math.max(1, Math.min(3, Number(S.aptMonths) || 1)));
+  const reqKey = `${lawd}:${targetYms.join(',')}`;
+  S.aptLoading = true;
+  if (S.tab === 'apttrade') renderAptTradeTab();
+
+  try {
+    const { dataGoEnc } = getApiKeys();
+    const results = await Promise.all(targetYms.map(async (ym) => {
+      const url = `https://apis.data.go.kr/1613000/RTMSDataSvcAptTradeDev/getRTMSDataSvcAptTradeDev?serviceKey=${dataGoEnc}&LAWD_CD=${lawd}&DEAL_YMD=${ym}&numOfRows=500&pageNo=1`;
+      const xml = await fetch(url).then((r) => r.text());
+      return parseXmlNodes(xml, 'item').map((n) => {
+        const amtMan = Number(String(xmlVal(n, 'dealAmount')).replace(/[^\d]/g, '')) || 0;
+        const areaM2 = Number(xmlVal(n, 'excluUseAr')) || 0;
+        const pyeong = areaM2 > 0 ? +(areaM2 / 3.3058).toFixed(1) : 0;
+        const pyPriceMan = pyeong > 0 ? Math.round(amtMan / pyeong) : 0;
+        const dy = xmlVal(n, 'dealYear'), dm = xmlVal(n, 'dealMonth').padStart(2, '0'), dd = xmlVal(n, 'dealDay').padStart(2, '0');
+        const sggCd = xmlVal(n, 'sggCd') || lawd;
+        const umdCd = xmlVal(n, 'umdCd');
+        const bonbun = xmlVal(n, 'bonbun').padStart(4, '0');
+        const bubun = xmlVal(n, 'bubun').padStart(4, '0');
+        const landCd = xmlVal(n, 'landCd') === '2' ? '2' : '1';
+        const pnu = (sggCd.length === 5 && umdCd.length === 5) ? `${sggCd}${umdCd}${landCd}${bonbun}${bubun}` : '';
+        return {
+          aptNm: xmlVal(n, 'aptNm') || '-',
+          umdNm: xmlVal(n, 'umdNm') || '',
+          jibun: xmlVal(n, 'jibun') || '',
+          roadNm: xmlVal(n, 'roadNm') || '',
+          amtMan,
+          amtEok: +(amtMan / 10000).toFixed(2),
+          areaM2,
+          pyeong,
+          pyPriceMan,
+          floor: Number(xmlVal(n, 'floor')) || 0,
+          buildYear: Number(xmlVal(n, 'buildYear')) || 0,
+          dealDate: dy ? `${dy}-${dm}-${dd}` : ym,
+          dealingGbn: xmlVal(n, 'dealingGbn') || '중개거래',
+          buyerGbn: xmlVal(n, 'buyerGbn') || '-',
+          slerGbn: xmlVal(n, 'slerGbn') || '-',
+          cdealType: xmlVal(n, 'cdealType') || '',
+          rgstDate: xmlVal(n, 'rgstDate') || '',
+          sggNm: xmlVal(n, 'estateAgentSggNm') || '',
+          pnu,
+        };
+      });
+    }));
+    S.aptItems = results.flat();
+    S.aptLoadedKey = reqKey;
+    S.aptPage = 1;
+    if ($('cntApt')) $('cntApt').textContent = `${fmt(S.aptItems.length)}건`;
+  } catch (e) {
+    toast(`아파트 실거래가 조회 오류: ${e.message}`);
+  } finally {
+    S.aptLoading = false;
+    if (S.tab === 'apttrade') renderAptTradeTab();
+  }
+}
+
+function renderAptTradeTab() {
+  const yms = getRecentDealYms(12);
+  if (!S.aptYm) S.aptYm = yms[0];
+  const sggList = APT_LAWD_BY_SIDO[S.aptSido] || APT_LAWD_BY_SIDO['서울특별시'];
+  if (!sggList.some(([c]) => c === S.aptLawd)) S.aptLawd = sggList[0][0];
+  const curSggName = sggList.find(([c]) => c === S.aptLawd)?.[1] || S.aptLawd;
+
+  // Auto-load on first visit
+  if (!S.aptLoadedKey && !S.aptLoading) {
+    fetchAptTradeLive();
+  }
+
+  const q = S.aptQ.trim().toLowerCase();
+  const filtered = S.aptItems.filter((x) => {
+    if (S.aptHideCancel && x.cdealType) return false;
+    if (q && !`${x.aptNm} ${x.umdNm} ${x.roadNm} ${x.jibun}`.toLowerCase().includes(q)) return false;
+    if (S.aptAreaRange === 'u59' && x.areaM2 >= 60) return false;
+    if (S.aptAreaRange === '59-85' && (x.areaM2 < 59 || x.areaM2 > 85.99)) return false;
+    if (S.aptAreaRange === '85-115' && (x.areaM2 <= 85.99 || x.areaM2 > 115.99)) return false;
+    if (S.aptAreaRange === '115+' && x.areaM2 < 116) return false;
+    if (S.aptPriceRange === 'u5' && x.amtEok > 5) return false;
+    if (S.aptPriceRange === '5-10' && (x.amtEok <= 5 || x.amtEok > 10)) return false;
+    if (S.aptPriceRange === '10-15' && (x.amtEok <= 10 || x.amtEok > 15)) return false;
+    if (S.aptPriceRange === '15-25' && (x.amtEok <= 15 || x.amtEok > 25)) return false;
+    if (S.aptPriceRange === '25+' && x.amtEok < 25) return false;
+    if (S.aptBuildRange === '2020+' && x.buildYear < 2020) return false;
+    if (S.aptBuildRange === '2010-2019' && (x.buildYear < 2010 || x.buildYear > 2019)) return false;
+    if (S.aptBuildRange === 'u2009' && x.buildYear >= 2010) return false;
+    if (S.aptDealType && x.dealingGbn !== S.aptDealType) return false;
+    if (S.aptBuyerType && !x.buyerGbn.includes(S.aptBuyerType)) return false;
+    return true;
+  });
+
+  if (S.aptSort === 'dateDesc') filtered.sort((a, b) => b.dealDate.localeCompare(a.dealDate) || (b.amtMan - a.amtMan));
+  else if (S.aptSort === 'priceDesc') filtered.sort((a, b) => (b.amtMan - a.amtMan));
+  else if (S.aptSort === 'priceAsc') filtered.sort((a, b) => (a.amtMan - b.amtMan));
+  else if (S.aptSort === 'pyPriceDesc') filtered.sort((a, b) => (b.pyPriceMan - a.pyPriceMan));
+  else if (S.aptSort === 'areaDesc') filtered.sort((a, b) => (b.areaM2 - a.areaM2));
+
+  const avgEok = filtered.length ? +(filtered.reduce((s, x) => s + x.amtEok, 0) / filtered.length).toFixed(2) : 0;
+  const maxItem = filtered.reduce((best, x) => (!best || x.amtMan > best.amtMan ? x : best), null);
+  const avgPyMan = filtered.length ? Math.round(filtered.reduce((s, x) => s + x.pyPriceMan, 0) / filtered.length) : 0;
+  const cancelCnt = S.aptItems.filter((x) => x.cdealType).length;
+
+  const optCnt = [S.aptAreaRange, S.aptPriceRange, S.aptBuildRange, S.aptDealType, S.aptBuyerType].filter(Boolean).length;
+  const perPage = 40;
+  const maxPage = Math.max(1, Math.ceil(filtered.length / perPage));
+  S.aptPage = Math.min(S.aptPage, maxPage);
+  const pageRows = filtered.slice((S.aptPage - 1) * perPage, S.aptPage * perPage);
+
+  $('mainStage').innerHTML = `
+    <div class="card">
+      <div class="card-head">
+        <div>
+          <h2 class="card-title">🏢 전국 아파트 실거래가 PRO <span class="tag tag-re">${fmt(filtered.length)}건</span></h2>
+          <p class="card-sub">국토교통부 실거래가 상세자료 실시간 API (${esc(S.aptSido)} ${esc(curSggName)} · ${S.aptYm.slice(0, 4)}.${S.aptYm.slice(4)} 기준 최근 ${S.aptMonths}개월)</p>
+        </div>
+        <div style="display:flex;gap:5px;flex-wrap:wrap">
+          <button id="btnAptRefresh" class="btn btn-primary btn-sm" type="button" ${S.aptLoading ? 'disabled' : ''}>${S.aptLoading ? '⏳ 조회 중…' : '🔄 실시간 조회'}</button>
+          <button id="btnAptCsv" class="btn btn-emerald btn-sm" type="button">📥 CSV (${fmt(filtered.length)})</button>
+          <button id="btnAptReset" class="btn btn-sm" type="button">초기화</button>
+        </div>
+      </div>
+
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:8px;margin-bottom:10px">
+        <div class="domain-box" style="padding:8px 10px"><div style="font-size:11px;color:var(--muted)">조회 실거래 건수</div><b style="font-size:15px">${fmt(filtered.length)}건</b><span style="font-size:10.5px;color:var(--muted);margin-left:4px">(해제 ${cancelCnt})</span></div>
+        <div class="domain-box" style="padding:8px 10px"><div style="font-size:11px;color:var(--muted)">평균 거래금액</div><b style="font-size:15px;color:#e11d48">${avgEok ? `${avgEok}억` : '-'}</b></div>
+        <div class="domain-box" style="padding:8px 10px"><div style="font-size:11px;color:var(--muted)">최고가 거래</div><b style="font-size:14px;color:#4f46e5">${maxItem ? `${maxItem.amtEok}억` : '-'}</b><div style="font-size:10.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${maxItem ? esc(maxItem.aptNm) : ''}</div></div>
+        <div class="domain-box" style="padding:8px 10px"><div style="font-size:11px;color:var(--muted)">평균 평당가 (전용)</div><b style="font-size:15px;color:#059669">${avgPyMan ? `${fmt(avgPyMan)}만/평` : '-'}</b></div>
+      </div>
+
+      <div class="nx-filter-bar">
+        <select id="fAptSido" class="select" style="width:auto;min-width:115px">
+          ${Object.keys(APT_LAWD_BY_SIDO).map((sd) => `<option value="${esc(sd)}" ${S.aptSido === sd ? 'selected' : ''}>${esc(sd)}</option>`).join('')}
+        </select>
+        <select id="fAptLawd" class="select" style="width:auto;min-width:125px">
+          ${sggList.map(([c, nm]) => `<option value="${c}" ${S.aptLawd === c ? 'selected' : ''}>${esc(nm)} (${c})</option>`).join('')}
+        </select>
+        <select id="fAptYm" class="select" style="width:auto;min-width:105px">
+          ${yms.map((ym) => `<option value="${ym}" ${S.aptYm === ym ? 'selected' : ''}>${ym.slice(0, 4)}년 ${ym.slice(4)}월</option>`).join('')}
+        </select>
+        <input id="fAptQ" class="input nx-q-inp" value="${esc(S.aptQ)}" placeholder="🔍 아파트 단지명 · 법정동 · 도로명 검색" />
+        <button id="btnAptQ84" type="button" class="toggle-pill ${S.aptAreaRange === '59-85' ? 'on' : ''}">📐 국평(59~85㎡)</button>
+        <button id="btnAptQNew" type="button" class="toggle-pill ${S.aptBuildRange === '2020+' ? 'on-emerald' : ''}">✨ 신축(2020+)</button>
+        <button id="btnAptQCorp" type="button" class="toggle-pill ${S.aptBuyerType === '법인' ? 'on' : ''}">🏢 법인매수</button>
+        <button id="btnAptFilterToggle" type="button" class="btn btn-sm ${S.aptFilterOpen ? 'btn-primary' : ''}">
+          🎛️ 상세조건${optCnt > 0 ? `<span class="nx-filter-badge">${optCnt}</span>` : ''} ${S.aptFilterOpen ? '▴' : '▾'}
+        </button>
+      </div>
+
+      <div id="aptFilterWrap" class="nx-filter-panel-wrap ${S.aptFilterOpen ? 'open' : ''}">
+        <div class="nx-sheet-scrim" id="aptFilterScrim"></div>
+        <div id="aptFilterPanel" class="gis-deck nx-collapsible-panel ${S.aptFilterOpen ? '' : 'collapsed'}" style="margin-bottom:10px">
+          <div class="nx-sheet-head">
+            <span>🎛️ 아파트 실거래가 상세 옵션별 조회 조건</span>
+            <button type="button" class="icon-btn" id="btnAptFilterClose" style="padding:3px 9px">✕</button>
+          </div>
+          <div class="nx-sheet-body">
+            <div class="nx-opt-grid-2">
+              <label class="nx-opt-field">📅 조회 개월 수 (병렬 조회)
+                <select id="fAptMonths" class="select">
+                  <option value="1" ${S.aptMonths === 1 ? 'selected' : ''}>선택 월 1개월</option>
+                  <option value="2" ${S.aptMonths === 2 ? 'selected' : ''}>최근 2개월 합산</option>
+                  <option value="3" ${S.aptMonths === 3 ? 'selected' : ''}>최근 3개월 합산</option>
+                </select>
+              </label>
+              <label class="nx-opt-field">📐 전용면적 구간
+                <select id="fAptArea" class="select">
+                  <option value="" ${S.aptAreaRange === '' ? 'selected' : ''}>전체 면적</option>
+                  <option value="u59" ${S.aptAreaRange === 'u59' ? 'selected' : ''}>소형 (~59㎡ / ~18평)</option>
+                  <option value="59-85" ${S.aptAreaRange === '59-85' ? 'selected' : ''}>국민평형 (59~85㎡)</option>
+                  <option value="85-115" ${S.aptAreaRange === '85-115' ? 'selected' : ''}>중대형 (85~115㎡)</option>
+                  <option value="115+" ${S.aptAreaRange === '115+' ? 'selected' : ''}>대형 (116㎡ 이상)</option>
+                </select>
+              </label>
+              <label class="nx-opt-field">💰 거래금액 구간
+                <select id="fAptPrice" class="select">
+                  <option value="" ${S.aptPriceRange === '' ? 'selected' : ''}>전체 금액</option>
+                  <option value="u5" ${S.aptPriceRange === 'u5' ? 'selected' : ''}>5억 이하</option>
+                  <option value="5-10" ${S.aptPriceRange === '5-10' ? 'selected' : ''}>5억 ~ 10억</option>
+                  <option value="10-15" ${S.aptPriceRange === '10-15' ? 'selected' : ''}>10억 ~ 15억</option>
+                  <option value="15-25" ${S.aptPriceRange === '15-25' ? 'selected' : ''}>15억 ~ 25억</option>
+                  <option value="25+" ${S.aptPriceRange === '25+' ? 'selected' : ''}>25억 이상 초고가</option>
+                </select>
+              </label>
+              <label class="nx-opt-field">🏗️ 건축년도 (연식)
+                <select id="fAptBuild" class="select">
+                  <option value="" ${S.aptBuildRange === '' ? 'selected' : ''}>전체 연식</option>
+                  <option value="2020+" ${S.aptBuildRange === '2020+' ? 'selected' : ''}>✨ 신축 (2020년 이후)</option>
+                  <option value="2010-2019" ${S.aptBuildRange === '2010-2019' ? 'selected' : ''}>준신축 (2010~2019년)</option>
+                  <option value="u2009" ${S.aptBuildRange === 'u2009' ? 'selected' : ''}>구축·재건축 (2009년 이전)</option>
+                </select>
+              </label>
+              <label class="nx-opt-field">🤝 거래유형 · 매수주체
+                <select id="fAptDeal" class="select">
+                  <option value="" ${S.aptDealType === '' ? 'selected' : ''}>전체 (중개+직거래)</option>
+                  <option value="중개거래" ${S.aptDealType === '중개거래' ? 'selected' : ''}>중개거래만</option>
+                  <option value="직거래" ${S.aptDealType === '직거래' ? 'selected' : ''}>직거래만</option>
+                </select>
+              </label>
+              <label class="nx-opt-field">↕️ 정렬 기준
+                <select id="fAptSort" class="select">
+                  <option value="dateDesc" ${S.aptSort === 'dateDesc' ? 'selected' : ''}>📅 최신 계약일순</option>
+                  <option value="priceDesc" ${S.aptSort === 'priceDesc' ? 'selected' : ''}>💰 거래금액 높은순</option>
+                  <option value="priceAsc" ${S.aptSort === 'priceAsc' ? 'selected' : ''}>💸 거래금액 낮은순</option>
+                  <option value="pyPriceDesc" ${S.aptSort === 'pyPriceDesc' ? 'selected' : ''}>📈 평당가 높은순</option>
+                  <option value="areaDesc" ${S.aptSort === 'areaDesc' ? 'selected' : ''}>📐 전용면적 큰순</option>
+                </select>
+              </label>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px">
+              <button type="button" id="btnAptHideCancel" class="toggle-pill ${S.aptHideCancel ? 'on-emerald' : ''}">🚫 해제(취소) 거래 제외</button>
+              <button type="button" id="btnAptBuyerCorp" class="toggle-pill ${S.aptBuyerType === '법인' ? 'on' : ''}">🏢 법인 매수건만</button>
+            </div>
+          </div>
+          <div class="nx-sheet-foot">
+            <button type="button" class="btn btn-sm" id="btnAptSheetReset" style="flex:1">🔄 초기화</button>
+            <button type="button" class="btn btn-primary btn-sm" id="btnAptSheetApply" style="flex:2">✅ ${fmt(filtered.length)}건 보기</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead><tr><th>계약일</th><th>단지명 · 법정동</th><th>거래금액 (평당가)</th><th>전용면적 · 층</th><th>건축년 · 유형</th><th>액션</th></tr></thead>
+          <tbody>
+            ${S.aptLoading ? '<tr><td colspan="6" style="text-align:center;padding:28px;color:var(--muted)">⏳ 국토부 아파트 실거래가 실시간 불러오는 중…</td></tr>'
+              : (pageRows.map((x, idx) => `
+                <tr data-apt-idx="${(S.aptPage - 1) * perPage + idx}" style="cursor:pointer">
+                  <td style="white-space:nowrap"><b>${esc(x.dealDate)}</b>${x.cdealType ? ' <span class="tag tag-re" style="font-size:10px">해제</span>' : ''}</td>
+                  <td><b>${esc(x.aptNm)}</b><div style="font-size:11px;color:var(--muted)">${esc(x.umdNm)} ${esc(x.jibun)}${x.roadNm ? ` · ${esc(x.roadNm)}` : ''}</div></td>
+                  <td style="white-space:nowrap"><b style="color:#e11d48;font-size:13.5px">${x.amtEok}억</b> <span style="font-size:11px;color:var(--muted)">(${fmt(x.amtMan)}만)</span><div style="font-size:10.5px;color:#059669">평당 ${fmt(x.pyPriceMan)}만</div></td>
+                  <td style="white-space:nowrap"><b>${x.areaM2}㎡</b> (${x.pyeong}평)<div style="font-size:11px;color:var(--muted)">${x.floor}층</div></td>
+                  <td style="white-space:nowrap">${x.buildYear || '-'}년<div style="font-size:10.5px;color:var(--muted)">${esc(x.dealingGbn)}${x.buyerGbn && x.buyerGbn !== '-' ? ` · 매수:${esc(x.buyerGbn)}` : ''}</div></td>
+                  <td style="white-space:nowrap"><button type="button" class="btn btn-sm" data-apt-pipe="${(S.aptPage - 1) * perPage + idx}">+CRM</button></td>
+                </tr>`).join('') || '<tr><td colspan="6" style="text-align:center;padding:24px;color:var(--muted)">조건에 맞는 아파트 실거래 내역이 없습니다.</td></tr>')}
+          </tbody>
+        </table>
+      </div>
+
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-top:12px">
+        <span style="font-size:12px;color:var(--muted)">페이지 ${S.aptPage} / ${fmt(maxPage)} (총 ${fmt(filtered.length)}건)</span>
+        <div style="display:flex;gap:6px">
+          <button id="aptPrev" class="btn btn-sm" ${S.aptPage <= 1 ? 'disabled' : ''}>← 이전</button>
+          <button id="aptNext" class="btn btn-sm" ${S.aptPage >= maxPage ? 'disabled' : ''}>다음 →</button>
+        </div>
+      </div>
+    </div>
+  `;
+
+  const toggleAptFilter = (force) => {
+    S.aptFilterOpen = typeof force === 'boolean' ? force : !S.aptFilterOpen;
+    $('aptFilterWrap')?.classList.toggle('open', S.aptFilterOpen);
+    $('aptFilterPanel')?.classList.toggle('collapsed', !S.aptFilterOpen);
+    const b = $('btnAptFilterToggle');
+    if (b) { b.classList.toggle('btn-primary', S.aptFilterOpen); b.innerHTML = b.innerHTML.replace(/[▴▾]/, S.aptFilterOpen ? '▴' : '▾'); }
+  };
+  $('btnAptFilterToggle')?.addEventListener('click', () => toggleAptFilter());
+  $('btnAptFilterClose')?.addEventListener('click', () => toggleAptFilter(false));
+  $('aptFilterScrim')?.addEventListener('click', () => toggleAptFilter(false));
+  $('btnAptSheetApply')?.addEventListener('click', () => toggleAptFilter(false));
+  const resetApt = () => {
+    S.aptQ = ''; S.aptAreaRange = ''; S.aptPriceRange = ''; S.aptBuildRange = '';
+    S.aptDealType = ''; S.aptBuyerType = ''; S.aptHideCancel = true; S.aptSort = 'dateDesc'; S.aptPage = 1;
+    renderAptTradeTab();
+  };
+  $('btnAptReset')?.addEventListener('click', resetApt);
+  $('btnAptSheetReset')?.addEventListener('click', resetApt);
+  $('btnAptRefresh')?.addEventListener('click', fetchAptTradeLive);
+  $('fAptSido')?.addEventListener('change', (e) => {
+    S.aptSido = e.target.value;
+    S.aptLawd = (APT_LAWD_BY_SIDO[S.aptSido] || APT_LAWD_BY_SIDO['서울특별시'])[0][0];
+    fetchAptTradeLive();
+  });
+  $('fAptLawd')?.addEventListener('change', (e) => { S.aptLawd = e.target.value; fetchAptTradeLive(); });
+  $('fAptYm')?.addEventListener('change', (e) => { S.aptYm = e.target.value; fetchAptTradeLive(); });
+  $('fAptMonths')?.addEventListener('change', (e) => { S.aptMonths = Number(e.target.value) || 1; fetchAptTradeLive(); });
+  let aptT = null;
+  $('fAptQ')?.addEventListener('input', (e) => { clearTimeout(aptT); aptT = setTimeout(() => { S.aptQ = e.target.value; S.aptPage = 1; renderAptTradeTab(); }, 180); });
+  $('btnAptQ84')?.addEventListener('click', () => { S.aptAreaRange = S.aptAreaRange === '59-85' ? '' : '59-85'; S.aptPage = 1; renderAptTradeTab(); });
+  $('btnAptQNew')?.addEventListener('click', () => { S.aptBuildRange = S.aptBuildRange === '2020+' ? '' : '2020+'; S.aptPage = 1; renderAptTradeTab(); });
+  $('btnAptQCorp')?.addEventListener('click', () => { S.aptBuyerType = S.aptBuyerType === '법인' ? '' : '법인'; S.aptPage = 1; renderAptTradeTab(); });
+  $('btnAptBuyerCorp')?.addEventListener('click', () => { S.aptBuyerType = S.aptBuyerType === '법인' ? '' : '법인'; S.aptPage = 1; renderAptTradeTab(); });
+  $('btnAptHideCancel')?.addEventListener('click', () => { S.aptHideCancel = !S.aptHideCancel; S.aptPage = 1; renderAptTradeTab(); });
+  $('fAptArea')?.addEventListener('change', (e) => { S.aptAreaRange = e.target.value; S.aptPage = 1; renderAptTradeTab(); });
+  $('fAptPrice')?.addEventListener('change', (e) => { S.aptPriceRange = e.target.value; S.aptPage = 1; renderAptTradeTab(); });
+  $('fAptBuild')?.addEventListener('change', (e) => { S.aptBuildRange = e.target.value; S.aptPage = 1; renderAptTradeTab(); });
+  $('fAptDeal')?.addEventListener('change', (e) => { S.aptDealType = e.target.value; S.aptPage = 1; renderAptTradeTab(); });
+  $('fAptSort')?.addEventListener('change', (e) => { S.aptSort = e.target.value; S.aptPage = 1; renderAptTradeTab(); });
+  $('aptPrev')?.addEventListener('click', () => { if (S.aptPage > 1) { S.aptPage--; renderAptTradeTab(); } });
+  $('aptNext')?.addEventListener('click', () => { if (S.aptPage < maxPage) { S.aptPage++; renderAptTradeTab(); } });
+  $('btnAptCsv')?.addEventListener('click', () => {
+    downloadCsv(
+      `아파트실거래가_${curSggName}_${S.aptYm}.csv`,
+      ['계약일', '단지명', '법정동', '지번', '거래금액(만원)', '거래금액(억)', '전용면적(㎡)', '전용평', '평당가(만원)', '층', '건축년도', '거래유형', '매수자', '매도자', '등기일'],
+      filtered.map((x) => [x.dealDate, x.aptNm, x.umdNm, x.jibun, x.amtMan, x.amtEok, x.areaM2, x.pyeong, x.pyPriceMan, x.floor, x.buildYear, x.dealingGbn, x.buyerGbn, x.slerGbn, x.rgstDate])
+    );
+    toast(`📥 아파트 실거래가 ${fmt(filtered.length)}건 CSV 다운로드 완료!`);
+  });
+  $('mainStage').querySelectorAll('[data-apt-pipe]').forEach((b) => {
+    b.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const x = filtered[Number(b.dataset.aptPipe)];
+      if (x) addToPipeline({ id: `apt:${x.aptNm}:${x.dealDate}:${x.floor}`, domain: 're', title: `${x.aptNm} (${x.areaM2}㎡ · ${x.floor}층)`, sub: `실거래 ${x.amtEok}억 · 평당 ${fmt(x.pyPriceMan)}만 · ${x.dealDate}`, region: `${S.aptSido} ${curSggName} ${x.umdNm}`, valueMan: x.amtMan });
+    });
+  });
+  $('mainStage').querySelectorAll('tr[data-apt-idx]').forEach((tr) => {
+    tr.addEventListener('click', (e) => {
+      if (e.target.closest('button')) return;
+      const x = filtered[Number(tr.dataset.aptIdx)];
+      if (!x) return;
+      openDrawer({
+        title: `${x.aptNm} (${x.amtEok}억)`,
+        sub: `${S.aptSido} ${curSggName} ${x.umdNm} ${x.jibun} · ${x.dealDate}`,
+        body: `
+          <div class="domain-box" style="margin-bottom:12px">
+            <div class="domain-stat-row"><span>거래금액</span><b style="color:#e11d48;font-size:15px">${x.amtEok}억원 (${fmt(x.amtMan)}만원)</b></div>
+            <div class="domain-stat-row"><span>전용면적 / 평당가</span><b>${x.areaM2}㎡ (${x.pyeong}평) · 평당 ${fmt(x.pyPriceMan)}만원</b></div>
+            <div class="domain-stat-row"><span>층수 / 건축년도</span><b>${x.floor}층 / ${x.buildYear || '-'}년 준공</b></div>
+            <div class="domain-stat-row"><span>거래유형 / 주체</span><b>${esc(x.dealingGbn)} · 매수:${esc(x.buyerGbn)} / 매도:${esc(x.slerGbn)}</b></div>
+            <div class="domain-stat-row"><span>도로명 / 등기일</span><b>${esc(x.roadNm || '-')} / ${esc(x.rgstDate || '미등기')}</b></div>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">
+            ${x.pnu ? `<button id="dwAptBldg" type="button" class="btn btn-primary btn-sm">🏗️ 국토부 건축물대장 실시간 조회</button>` : ''}
+            <a class="btn btn-sm" href="https://map.naver.com/p/search/${encodeURIComponent(`${curSggName} ${x.umdNm} ${x.aptNm}`)}" target="_blank" rel="noopener">🟢 네이버지도 ↗</a>
+          </div>
+          <div id="aptBldgLiveBox"></div>
+        `,
+        foot: `<button id="dwAptPipe" class="btn btn-primary btn-sm">💼 파이프라인 담기</button>`,
+        onMount: () => {
+          $('dwAptPipe')?.addEventListener('click', () => addToPipeline({
+            id: `apt:${x.aptNm}:${x.dealDate}:${x.floor}`, domain: 're', title: `${x.aptNm} (${x.areaM2}㎡ · ${x.floor}층)`,
+            sub: `실거래 ${x.amtEok}억 · 평당 ${fmt(x.pyPriceMan)}만`, region: `${S.aptSido} ${curSggName} ${x.umdNm}`, valueMan: x.amtMan,
+          }));
+          $('dwAptBldg')?.addEventListener('click', async () => {
+            const box = $('aptBldgLiveBox');
+            if (!box || !x.pnu) return;
+            box.innerHTML = '<div class="tag tag-gray">🏗️ 국토부 건축HUB 표제부 실시간 조회 중…</div>';
+            try {
+              const list = await fetchBuildingLedgerByPnu(x.pnu);
+              box.innerHTML = renderBldgLedgerCards(list, x.aptNm);
+            } catch (err) {
+              box.innerHTML = `<div class="diag-card err">건축물대장 조회 오류: ${esc(err.message)}</div>`;
+            }
+          });
+        },
+      });
+    });
+  });
+}
+
+// =========================================================================
+// TAB 8: 💼 채용 · 일자리 PRO (고용24 3종 + 공공·지방공기업 2종 상세조건 조회)
+// =========================================================================
+async function fetchJobsLive() {
+  if (S.jobLoading) return;
+  S.jobLoading = true;
+  if (S.tab === 'jobs') renderJobsTab();
+  const { dataGoEnc, w24Wanted, w24Job, w24Pgm } = getApiKeys();
+  const sub = S.jobSub;
+  try {
+    let items = [];
+    let total = 0;
+    if (sub === 'work24') {
+      const xml = await fetch(`https://www.work24.go.kr/cm/openApi/call/wk/callOpenApiSvcInfo210L21.do?authKey=${encodeURIComponent(w24Wanted)}&callTp=L&returnType=XML&startPage=1&display=100`).then((r) => r.text());
+      total = Number(xml.match(/<total>([^<]+)<\/total>/)?.[1] || 0);
+      const todayIso = getTodayKstIso();
+      items = parseXmlNodes(xml, 'dhsOpenEmpInfo').map((n) => {
+        const endRaw = xmlVal(n, 'empWantedEndt');
+        const endIso = endRaw.length === 8 ? `${endRaw.slice(0, 4)}-${endRaw.slice(4, 6)}-${endRaw.slice(6, 8)}` : endRaw;
+        const stdRaw = xmlVal(n, 'empWantedStdt');
+        const stdIso = stdRaw.length === 8 ? `${stdRaw.slice(0, 4)}-${stdRaw.slice(4, 6)}-${stdRaw.slice(6, 8)}` : stdRaw;
+        const dday = endIso && endIso.length === 10 ? Math.round((Date.parse(`${endIso}T00:00:00Z`) - Date.parse(`${todayIso}T00:00:00Z`)) / 86400000) : null;
+        return {
+          src: '고용24 공채',
+          coType: xmlVal(n, 'coClcdNm') || '기업',
+          org: xmlVal(n, 'empBusiNm') || '-',
+          title: xmlVal(n, 'empWantedTitle') || '-',
+          empType: xmlVal(n, 'empWantedTypeNm') || '정규/인턴',
+          startDate: stdIso,
+          endDate: endIso,
+          dday,
+          url: xmlVal(n, 'empWantedHomepgDetail') || 'https://www.work24.go.kr',
+        };
+      });
+      if ($('cntJobs')) $('cntJobs').textContent = `${fmt(total || items.length)}건`;
+    } else if (sub === 'public') {
+      const [x1, x2] = await Promise.all([
+        fetch(`https://apis.data.go.kr/1760000/PblJobService/getItem?serviceKey=${dataGoEnc}&pageNo=1&numOfRows=50`).then((r) => r.text()).catch(() => ''),
+        fetch(`https://apis.data.go.kr/B551982/openApiEmployInfo/openXmlEmployInfo?serviceKey=${dataGoEnc}&pageNo=1&numOfRows=50&type=xml`).then((r) => r.text()).catch(() => ''),
+      ]);
+      const n1 = parseXmlNodes(x1, 'item').map((n) => ({
+        src: '인사혁신처', coType: '공공기관', org: xmlVal(n, 'instNm') || xmlVal(n, 'orgNm') || '공공기관',
+        title: xmlVal(n, 'recrutPbancTtl') || xmlVal(n, 'title') || '공공취업 공고',
+        empType: xmlVal(n, 'hireTypeNmLst') || '공공채용',
+        startDate: xmlVal(n, 'pbancBgngYmd'), endDate: xmlVal(n, 'pbancEndYmd'), dday: null,
+        url: xmlVal(n, 'srcUrl') || 'https://www.gojobs.go.kr',
+      }));
+      const n2 = parseXmlNodes(x2, 'item').map((n) => ({
+        src: '지방공기업', coType: '공기업', org: xmlVal(n, 'entNm') || xmlVal(n, 'instNm') || '지방공공기관',
+        title: xmlVal(n, 'title') || xmlVal(n, 'empTitle') || '지방공기업 채용',
+        empType: xmlVal(n, 'empType') || '공기업',
+        startDate: xmlVal(n, 'regDt'), endDate: xmlVal(n, 'endDt'), dday: null,
+        url: 'https://www.cleaneye.go.kr',
+      }));
+      items = [...n1, ...n2];
+      total = items.length;
+    } else if (sub === 'jobdict') {
+      const kw = S.jobQ.trim() || '개발';
+      const xml = await fetch(`https://www.work24.go.kr/cm/openApi/call/wk/callOpenApiSvcInfo212L01.do?authKey=${encodeURIComponent(w24Job)}&returnType=XML&target=JOBCD&srchType=K&keyword=${encodeURIComponent(kw)}`).then((r) => r.text());
+      total = Number(xml.match(/<total>([^<]+)<\/total>/)?.[1] || 0);
+      items = parseXmlNodes(xml, 'jobList').map((n) => ({
+        src: '직업정보', coType: xmlVal(n, 'jobClcdNM') || '직종',
+        org: `직업코드 ${xmlVal(n, 'jobCd')}`,
+        title: xmlVal(n, 'jobNm'),
+        empType: `분류 ${xmlVal(n, 'jobClcd')}`,
+        startDate: '', endDate: '고용24 공식', dday: null,
+        url: `https://www.work24.go.kr/wk/a/b/1200/retriveDtlEmpSrchList.do?keyword=${encodeURIComponent(xmlVal(n, 'jobNm'))}`,
+      }));
+    } else if (sub === 'pgm') {
+      const xml = await fetch(`https://www.work24.go.kr/cm/openApi/call/wk/callOpenApiSvcInfo217L01.do?authKey=${encodeURIComponent(w24Pgm)}&returnType=XML&startPage=1&display=50`).then((r) => r.text());
+      total = Number(xml.match(/<total>([^<]+)<\/total>/)?.[1] || 0);
+      items = parseXmlNodes(xml, 'empPgmSchdInvite').map((n) => ({
+        src: '취업역량', coType: '고용센터', org: xmlVal(n, 'orgNm') || '고용센터',
+        title: xmlVal(n, 'pgmNm') || '-',
+        empType: xmlVal(n, 'pgmTarget') || '구직자',
+        startDate: xmlVal(n, 'pgmStdt'), endDate: xmlVal(n, 'pgmEndt'), dday: null,
+        url: 'https://www.work24.go.kr',
+      }));
+    }
+    S.jobItems = items;
+    S.jobTotal = total || items.length;
+    S.jobLoadedSub = sub;
+    S.jobPage = 1;
+  } catch (e) {
+    toast(`채용정보 조회 오류: ${e.message}`);
+  } finally {
+    S.jobLoading = false;
+    if (S.tab === 'jobs') renderJobsTab();
+  }
+}
+
+function renderJobsTab() {
+  if (S.jobLoadedSub !== S.jobSub && !S.jobLoading) {
+    fetchJobsLive();
+  }
+  const q = S.jobQ.trim().toLowerCase();
+  const filtered = S.jobItems.filter((x) => {
+    if (S.jobSub !== 'jobdict' && q && !`${x.org} ${x.title} ${x.coType} ${x.empType}`.toLowerCase().includes(q)) return false;
+    if (S.jobCoType && !x.coType.includes(S.jobCoType)) return false;
+    if (S.jobEmpType && !`${x.empType} ${x.title}`.includes(S.jobEmpType)) return false;
+    if (S.jobUrgent === '7d' && (x.dday === null || x.dday < 0 || x.dday > 7)) return false;
+    if (S.jobUrgent === 'open' && x.dday !== null && x.dday < 0) return false;
+    return true;
+  });
+
+  if (S.jobSort === 'deadline') filtered.sort((a, b) => ((a.dday ?? 9999) - (b.dday ?? 9999)));
+  else if (S.jobSort === 'latest') filtered.sort((a, b) => String(b.startDate || '').localeCompare(String(a.startDate || '')));
+  else if (S.jobSort === 'org') filtered.sort((a, b) => String(a.org || '').localeCompare(String(b.org || ''), 'ko'));
+
+  const bigCoCnt = filtered.filter((x) => /대기업|중견/.test(x.coType)).length;
+  const pubCoCnt = filtered.filter((x) => /공기업|공공/.test(x.coType)).length;
+  const urgentCnt = filtered.filter((x) => x.dday !== null && x.dday >= 0 && x.dday <= 7).length;
+  const optCnt = [S.jobCoType, S.jobEmpType, S.jobUrgent].filter(Boolean).length;
+
+  const perPage = 35;
+  const maxPage = Math.max(1, Math.ceil(filtered.length / perPage));
+  S.jobPage = Math.min(S.jobPage, maxPage);
+  const pageRows = filtered.slice((S.jobPage - 1) * perPage, S.jobPage * perPage);
+
+  $('mainStage').innerHTML = `
+    <div class="card">
+      <div class="card-head">
+        <div>
+          <h2 class="card-title">💼 실시간 채용 · 일자리 PRO <span class="tag tag-corp">${fmt(filtered.length)}건</span></h2>
+          <p class="card-sub">고용24 공채속보·직업정보·취업역량 프로그램 + 인사혁신처·행안부 지방공기업 5종 Open API 실시간 통합</p>
+        </div>
+        <div style="display:flex;gap:5px;flex-wrap:wrap">
+          <button id="btnJobRefresh" class="btn btn-primary btn-sm" type="button" ${S.jobLoading ? 'disabled' : ''}>${S.jobLoading ? '⏳ 조회 중…' : '🔄 실시간 갱신'}</button>
+          <button id="btnJobCsv" class="btn btn-emerald btn-sm" type="button">📥 CSV (${fmt(filtered.length)})</button>
+          <button id="btnJobReset" class="btn btn-sm" type="button">초기화</button>
+        </div>
+      </div>
+
+      <div class="chips nx-swipe-chips" style="margin-bottom:10px">
+        <button type="button" class="chip ${S.jobSub === 'work24' ? 'active' : ''}" data-job-sub="work24">💼 고용24 공채속보</button>
+        <button type="button" class="chip ${S.jobSub === 'public' ? 'active' : ''}" data-job-sub="public">🏛️ 공공·지방공기업 채용</button>
+        <button type="button" class="chip ${S.jobSub === 'jobdict' ? 'active' : ''}" data-job-sub="jobdict">🔍 직업·직종 사전</button>
+        <button type="button" class="chip ${S.jobSub === 'pgm' ? 'active' : ''}" data-job-sub="pgm">🎓 취업역량 강화프로그램</button>
+      </div>
+
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;margin-bottom:10px">
+        <div class="domain-box" style="padding:8px 10px"><div style="font-size:11px;color:var(--muted)">조회 결과 / 전체</div><b style="font-size:15px">${fmt(filtered.length)} / ${fmt(S.jobTotal)}건</b></div>
+        <div class="domain-box" style="padding:8px 10px"><div style="font-size:11px;color:var(--muted)">🏢 대기업 · 중견기업</div><b style="font-size:15px;color:#2563eb">${fmt(bigCoCnt)}건</b></div>
+        <div class="domain-box" style="padding:8px 10px"><div style="font-size:11px;color:var(--muted)">🏛️ 공기업 · 공공기관</div><b style="font-size:15px;color:#059669">${fmt(pubCoCnt)}건</b></div>
+        <div class="domain-box" style="padding:8px 10px"><div style="font-size:11px;color:var(--muted)">🔥 7일 이내 마감임박</div><b style="font-size:15px;color:#dc2626">${fmt(urgentCnt)}건</b></div>
+      </div>
+
+      <div class="nx-filter-bar">
+        <input id="fJobQ" class="input nx-q-inp" value="${esc(S.jobQ)}" placeholder="${S.jobSub === 'jobdict' ? '🔍 직업 키워드 입력 후 Enter (예: 개발, 보안, 영업, 건축)' : '🔍 기업명 · 채용제목 · 직무 · 고용센터 검색'}" />
+        ${S.jobSub === 'jobdict' ? `<button id="btnJobDictSearch" type="button" class="btn btn-primary btn-sm">🔎 직업 검색</button>` : `
+          <button id="btnJobQBig" type="button" class="toggle-pill ${S.jobCoType === '대기업' ? 'on' : ''}">🏢 대기업</button>
+          <button id="btnJobQMid" type="button" class="toggle-pill ${S.jobCoType === '중견' ? 'on' : ''}">🏭 중견기업</button>
+          <button id="btnJobQPub" type="button" class="toggle-pill ${S.jobCoType === '공기업' ? 'on-emerald' : ''}">🏛️ 공기업</button>
+          <button id="btnJobQ7d" type="button" class="toggle-pill ${S.jobUrgent === '7d' ? 'on' : ''}">🔥 7일내 마감</button>
+          <button id="btnJobFilterToggle" type="button" class="btn btn-sm ${S.jobFilterOpen ? 'btn-primary' : ''}">
+            🎛️ 상세조건${optCnt > 0 ? `<span class="nx-filter-badge">${optCnt}</span>` : ''} ${S.jobFilterOpen ? '▴' : '▾'}
+          </button>`}
+      </div>
+
+      ${S.jobSub !== 'jobdict' ? `
+        <div id="jobFilterWrap" class="nx-filter-panel-wrap ${S.jobFilterOpen ? 'open' : ''}">
+          <div class="nx-sheet-scrim" id="jobFilterScrim"></div>
+          <div id="jobFilterPanel" class="gis-deck nx-collapsible-panel ${S.jobFilterOpen ? '' : 'collapsed'}" style="margin-bottom:10px">
+            <div class="nx-sheet-head">
+              <span>🎛️ 채용·일자리 상세 옵션별 조회 조건</span>
+              <button type="button" class="icon-btn" id="btnJobFilterClose" style="padding:3px 9px">✕</button>
+            </div>
+            <div class="nx-sheet-body">
+              <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;margin-bottom:8px;padding-bottom:7px;border-bottom:1px dashed var(--border)">
+                <span style="font-size:11px;font-weight:800;color:var(--muted)">⚡ 빠른 직무 필터:</span>
+                ${['영업', '개발', '보안', '시설', '건설', '생산', '인턴', '연구'].map((kw) => `<button type="button" class="toggle-pill ${S.jobQ === kw ? 'on' : ''}" data-job-kw="${kw}">${kw}</button>`).join('')}
+              </div>
+              <div class="nx-opt-grid-2">
+                <label class="nx-opt-field">🏢 기업규모 · 기관유형
+                  <select id="fJobCoType" class="select">
+                    <option value="" ${S.jobCoType === '' ? 'selected' : ''}>전체 기업·기관</option>
+                    <option value="대기업" ${S.jobCoType === '대기업' ? 'selected' : ''}>대기업</option>
+                    <option value="중견" ${S.jobCoType === '중견' ? 'selected' : ''}>중견기업</option>
+                    <option value="공기업" ${S.jobCoType === '공기업' ? 'selected' : ''}>공기업 · 공공기관</option>
+                    <option value="외국계" ${S.jobCoType === '외국계' ? 'selected' : ''}>외국계 기업</option>
+                    <option value="중소" ${S.jobCoType === '중소' ? 'selected' : ''}>강소 · 중소기업</option>
+                  </select>
+                </label>
+                <label class="nx-opt-field">🧾 고용형태 · 채용유형
+                  <select id="fJobEmpType" class="select">
+                    <option value="" ${S.jobEmpType === '' ? 'selected' : ''}>전체 고용형태</option>
+                    <option value="정규" ${S.jobEmpType === '정규' ? 'selected' : ''}>정규직</option>
+                    <option value="계약" ${S.jobEmpType === '계약' ? 'selected' : ''}>계약직 · 기간제</option>
+                    <option value="인턴" ${S.jobEmpType === '인턴' ? 'selected' : ''}>인턴 · 체험형</option>
+                    <option value="경력" ${S.jobEmpType === '경력' ? 'selected' : ''}>경력직</option>
+                  </select>
+                </label>
+                <label class="nx-opt-field">⏰ 마감 기간 필터
+                  <select id="fJobUrgent" class="select">
+                    <option value="" ${S.jobUrgent === '' ? 'selected' : ''}>전체 공고</option>
+                    <option value="open" ${S.jobUrgent === 'open' ? 'selected' : ''}>📅 진행중 공고만</option>
+                    <option value="7d" ${S.jobUrgent === '7d' ? 'selected' : ''}>🔥 7일 이내 마감 임박</option>
+                  </select>
+                </label>
+                <label class="nx-opt-field">↕️ 정렬 기준
+                  <select id="fJobSort" class="select">
+                    <option value="deadline" ${S.jobSort === 'deadline' ? 'selected' : ''}>⏰ 마감 임박순</option>
+                    <option value="latest" ${S.jobSort === 'latest' ? 'selected' : ''}>📅 최신 등록순</option>
+                    <option value="org" ${S.jobSort === 'org' ? 'selected' : ''}>🔤 기업·기관명순</option>
+                  </select>
+                </label>
+              </div>
+            </div>
+            <div class="nx-sheet-foot">
+              <button type="button" class="btn btn-sm" id="btnJobSheetReset" style="flex:1">🔄 초기화</button>
+              <button type="button" class="btn btn-primary btn-sm" id="btnJobSheetApply" style="flex:2">✅ ${fmt(filtered.length)}건 보기</button>
+            </div>
+          </div>
+        </div>` : ''}
+
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead><tr><th>구분 · 기업규모</th><th>기업/기관명 · 채용제목</th><th>유형 · 대상</th><th>기간 · 마감</th><th>B2B 연동</th></tr></thead>
+          <tbody>
+            ${S.jobLoading ? '<tr><td colspan="5" style="text-align:center;padding:28px;color:var(--muted)">⏳ 고용24 · 공공채용 실시간 데이터 불러오는 중…</td></tr>'
+              : (pageRows.map((x, idx) => `
+                <tr>
+                  <td style="white-space:nowrap"><span class="tag tag-corp">${esc(x.coType)}</span><div style="font-size:10.5px;color:var(--muted);margin-top:2px">${esc(x.src)}</div></td>
+                  <td>
+                    <div style="font-size:11.5px;font-weight:800;color:#2563eb">${esc(x.org)}</div>
+                    <a href="${esc(x.url)}" target="_blank" rel="noopener" style="font-weight:800;color:var(--text);text-decoration:none">${esc(x.title)} ↗</a>
+                  </td>
+                  <td style="white-space:nowrap;font-size:11.5px">${esc(x.empType)}</td>
+                  <td style="white-space:nowrap;font-size:11.5px">
+                    ${x.dday !== null ? `<span class="tag ${x.dday <= 7 ? 'tag-re' : 'tag-sbiz'}" style="font-size:10.5px">${x.dday < 0 ? '마감' : (x.dday === 0 ? 'D-Day' : `D-${x.dday}`)}</span>` : ''}
+                    <div style="font-size:10.5px;color:var(--muted)">${esc(x.startDate ? `${x.startDate}~` : '')}${esc(x.endDate || '-')}</div>
+                  </td>
+                  <td style="white-space:nowrap">
+                    <button type="button" class="btn btn-sm" data-job-corp="${esc(x.org)}" title="12만 기업분석 DB에서 재무·매출 조회">🏢 기업</button>
+                    <button type="button" class="btn btn-sm" data-job-pipe="${(S.jobPage - 1) * perPage + idx}" title="파이프라인 담기">+CRM</button>
+                  </td>
+                </tr>`).join('') || '<tr><td colspan="5" style="text-align:center;padding:24px;color:var(--muted)">조건에 맞는 채용·일자리 정보가 없습니다.</td></tr>')}
+          </tbody>
+        </table>
+      </div>
+
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-top:12px">
+        <span style="font-size:12px;color:var(--muted)">페이지 ${S.jobPage} / ${fmt(maxPage)} (총 ${fmt(filtered.length)}건)</span>
+        <div style="display:flex;gap:6px">
+          <button id="jobPrev" class="btn btn-sm" ${S.jobPage <= 1 ? 'disabled' : ''}>← 이전</button>
+          <button id="jobNext" class="btn btn-sm" ${S.jobPage >= maxPage ? 'disabled' : ''}>다음 →</button>
+        </div>
+      </div>
+    </div>
+  `;
+
+  const toggleJobFilter = (force) => {
+    S.jobFilterOpen = typeof force === 'boolean' ? force : !S.jobFilterOpen;
+    $('jobFilterWrap')?.classList.toggle('open', S.jobFilterOpen);
+    $('jobFilterPanel')?.classList.toggle('collapsed', !S.jobFilterOpen);
+    const b = $('btnJobFilterToggle');
+    if (b) { b.classList.toggle('btn-primary', S.jobFilterOpen); b.innerHTML = b.innerHTML.replace(/[▴▾]/, S.jobFilterOpen ? '▴' : '▾'); }
+  };
+  $('btnJobFilterToggle')?.addEventListener('click', () => toggleJobFilter());
+  $('btnJobFilterClose')?.addEventListener('click', () => toggleJobFilter(false));
+  $('jobFilterScrim')?.addEventListener('click', () => toggleJobFilter(false));
+  $('btnJobSheetApply')?.addEventListener('click', () => toggleJobFilter(false));
+  const resetJob = () => {
+    S.jobQ = ''; S.jobCoType = ''; S.jobEmpType = ''; S.jobUrgent = ''; S.jobSort = 'deadline'; S.jobPage = 1;
+    renderJobsTab();
+  };
+  $('btnJobReset')?.addEventListener('click', resetJob);
+  $('btnJobSheetReset')?.addEventListener('click', resetJob);
+  $('btnJobRefresh')?.addEventListener('click', fetchJobsLive);
+  $('mainStage').querySelectorAll('[data-job-sub]').forEach((b) => {
+    b.addEventListener('click', () => {
+      S.jobSub = b.dataset.jobSub;
+      S.jobCoType = ''; S.jobEmpType = ''; S.jobUrgent = ''; S.jobPage = 1;
+      if (S.jobSub === 'jobdict' && !S.jobQ) S.jobQ = '개발';
+      fetchJobsLive();
+    });
+  });
+  let jobT = null;
+  $('fJobQ')?.addEventListener('input', (e) => {
+    if (S.jobSub === 'jobdict') { S.jobQ = e.target.value; return; }
+    clearTimeout(jobT);
+    jobT = setTimeout(() => { S.jobQ = e.target.value; S.jobPage = 1; renderJobsTab(); }, 180);
+  });
+  $('fJobQ')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && S.jobSub === 'jobdict') { S.jobQ = e.target.value.trim(); fetchJobsLive(); }
+  });
+  $('btnJobDictSearch')?.addEventListener('click', () => { S.jobQ = ($('fJobQ')?.value || '').trim(); fetchJobsLive(); });
+  $('btnJobQBig')?.addEventListener('click', () => { S.jobCoType = S.jobCoType === '대기업' ? '' : '대기업'; S.jobPage = 1; renderJobsTab(); });
+  $('btnJobQMid')?.addEventListener('click', () => { S.jobCoType = S.jobCoType === '중견' ? '' : '중견'; S.jobPage = 1; renderJobsTab(); });
+  $('btnJobQPub')?.addEventListener('click', () => { S.jobCoType = S.jobCoType === '공기업' ? '' : '공기업'; S.jobPage = 1; renderJobsTab(); });
+  $('btnJobQ7d')?.addEventListener('click', () => { S.jobUrgent = S.jobUrgent === '7d' ? '' : '7d'; S.jobPage = 1; renderJobsTab(); });
+  $('mainStage').querySelectorAll('[data-job-kw]').forEach((b) => {
+    b.addEventListener('click', () => { S.jobQ = S.jobQ === b.dataset.jobKw ? '' : b.dataset.jobKw; S.jobPage = 1; renderJobsTab(); });
+  });
+  $('fJobCoType')?.addEventListener('change', (e) => { S.jobCoType = e.target.value; S.jobPage = 1; renderJobsTab(); });
+  $('fJobEmpType')?.addEventListener('change', (e) => { S.jobEmpType = e.target.value; S.jobPage = 1; renderJobsTab(); });
+  $('fJobUrgent')?.addEventListener('change', (e) => { S.jobUrgent = e.target.value; S.jobPage = 1; renderJobsTab(); });
+  $('fJobSort')?.addEventListener('change', (e) => { S.jobSort = e.target.value; S.jobPage = 1; renderJobsTab(); });
+  $('jobPrev')?.addEventListener('click', () => { if (S.jobPage > 1) { S.jobPage--; renderJobsTab(); } });
+  $('jobNext')?.addEventListener('click', () => { if (S.jobPage < maxPage) { S.jobPage++; renderJobsTab(); } });
+  $('btnJobCsv')?.addEventListener('click', () => {
+    downloadCsv(
+      `채용일자리_${S.jobSub}_${getTodayKstIso()}.csv`,
+      ['출처', '기업규모', '기업/기관명', '채용제목', '유형', '시작일', '마감일', '링크'],
+      filtered.map((x) => [x.src, x.coType, x.org, x.title, x.empType, x.startDate, x.endDate, x.url])
+    );
+    toast(`📥 채용·일자리 ${fmt(filtered.length)}건 CSV 다운로드 완료!`);
+  });
+  $('mainStage').querySelectorAll('[data-job-corp]').forEach((b) => {
+    b.addEventListener('click', () => {
+      S.corpQ = String(b.dataset.jobCorp || '').replace(/\(주\)|㈜|주식회사/g, '').trim();
+      S.corpPage = 1;
+      switchTab('corp');
+    });
+  });
+  $('mainStage').querySelectorAll('[data-job-pipe]').forEach((b) => {
+    b.addEventListener('click', () => {
+      const x = filtered[Number(b.dataset.jobPipe)];
+      if (x) addToPipeline({ id: `job:${x.org}:${x.title.slice(0, 20)}`, domain: 'corp', title: `${x.org} — ${x.title}`, sub: `${x.coType} · ${x.empType} · 마감 ${x.endDate || '-'}`, region: x.src, valueMan: 0 });
+    });
+  });
+}
+
+// =========================================================================
 // TAB 6: 🔌 통합 API 10종 진단 · 파이프라인 CRM · 전문앱 허브
 // =========================================================================
 function renderHubTab() {
@@ -14079,6 +14839,15 @@ async function runFull10ApiDiag() {
         const xml = await fetch(`https://apis.data.go.kr/B550624/fctryRegistLndpclInfo/getFctryLndpclService?serviceKey=${dataGoEnc}&pageNo=1&numOfRows=1&cmpnyNm=${encodeURIComponent('삼성')}`).then((r) => r.text());
         const ok = xml.includes('NORMAL_SERVICE');
         return { ok, status: ok ? '정상 연결 (XML)' : '오류', detail: ok ? '팩토리온 필지정보 NORMAL SERVICE' : '응답 확인 필요' };
+      },
+    },
+    {
+      name: '21. 국토부 아파트 실거래가(RTMS)',
+      fn: async () => {
+        const ym = getRecentDealYms(2)[0];
+        const xml = await fetch(`https://apis.data.go.kr/1613000/RTMSDataSvcAptTradeDev/getRTMSDataSvcAptTradeDev?serviceKey=${dataGoEnc}&LAWD_CD=11680&DEAL_YMD=${ym}&numOfRows=1&pageNo=1`).then((r) => r.text());
+        const tot = xml.match(/<totalCount>([^<]+)<\/totalCount>/)?.[1];
+        return { ok: Boolean(tot), status: tot ? '정상 연결 (XML)' : '오류', detail: tot ? `강남구 ${ym} 실거래 ${fmt(tot)}건 실시간` : '응답 확인 필요' };
       },
     },
   ];

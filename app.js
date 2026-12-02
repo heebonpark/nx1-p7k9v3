@@ -4876,6 +4876,9 @@ function renderCurrentTab() {
     S.corpLeafletMap = safeDestroyLeafletMap(S.corpLeafletMap);
     S.corpLeafletLayer = null;
   }
+  if (S.tab !== 'apttrade' && S.aptLeafletMap) {
+    S.aptLeafletMap = safeDestroyLeafletMap(S.aptLeafletMap);
+  }
   if (S.tab !== 'realestate' && S.reLeafletMap) {
     S.reLeafletMap = safeDestroyLeafletMap(S.reLeafletMap);
     S.reLeafletLayer = null;
@@ -5000,6 +5003,133 @@ function buildWatchSummaryText(cfg) {
   ].filter(Boolean).join(' · ');
   const regNames = cfg.regions.map((x) => `${x.sidoShort} ${x.name}${x.lawd ? `(${x.lawd})` : ''}`).join(', ') || '미지정';
   return `[넥서스원 PRO 관심지역 자동알림 설정]\n• 관심지역(${cfg.regions.length}곳): ${regNames}\n• 감시항목: ${evNames || '없음'}\n• 채용키워드: ${cfg.jobKeywords || '전체 공채'}\n• 수신채널: ${cfg.channels.kakao ? '카카오톡 ' : ''}${cfg.channels.email ? `이메일(${cfg.email})` : ''} / ${cfg.intervalHours}시간 간격\n• 바로가기: https://heebonpark.github.io/nx1-p7k9v3/`;
+}
+
+async function openMorningBriefModal() {
+  const cfg = getWatchConfig();
+  const wRegs = cfg.regions || [];
+  const today = getTodayKstIso();
+  const regNames = wRegs.map((w) => `${w.sidoShort} ${w.name}`).join(' · ') || '전국 핵심거점';
+
+  $('reportModalTitle').textContent = `☀️ 오늘의 관심지역 5대 통합 모닝 브리핑 (${today})`;
+  $('reportPaper').innerHTML = `
+    <div style="text-align:center;padding:40px 16px;color:var(--muted)">
+      <div style="font-size:28px;margin-bottom:8px">☀️</div>
+      <b>${esc(regNames)}</b> 5대 도메인(입찰·인허가·실거래·채용·360°지수) 실시간 집계 중…
+    </div>`;
+  $('reportFoot').innerHTML = '<span style="font-size:12px;color:var(--muted)">실시간 API 수집 중…</span>';
+  $('reportBackdrop').classList.remove('hidden');
+
+  const { dataGoEnc, w24Wanted } = getApiKeys();
+  const ym = getRecentDealYms(2)[0];
+
+  // 1) Local watched-region bids & 360 scores & seedmap counts
+  const wRidSet = new Set(wRegs.map((w) => w.rid));
+  const wShortSet = wRegs.map((w) => w.name.replace(/시$|군$|구$/, '')).filter((s) => s.length >= 2);
+  const wBids = (S.opps || []).filter((o) => wRidSet.has(o._fusionRid) || wShortSet.some((kw) => `${o.region || ''} ${o.org || ''} ${o.title || ''}`.includes(kw))).slice(0, 8);
+  const w360 = wRegs.map((w) => S.fusionByRid.get(w.rid)).filter(Boolean);
+  const seedByRid = S.seedData?.byRid || S.vault?.seedmap?.byRid || {};
+
+  // 2) Live parallel fetch: Watched Apt Trades + Work24 Urgent Jobs
+  const [aptRes, jobRes] = await Promise.all([
+    Promise.all(wRegs.filter((w) => /^\d{5}$/.test(String(w.lawd || ''))).slice(0, 4).map(async (w) => {
+      try {
+        const xml = await fetch(`https://apis.data.go.kr/1613000/RTMSDataSvcAptTradeDev/getRTMSDataSvcAptTradeDev?serviceKey=${dataGoEnc}&LAWD_CD=${w.lawd}&DEAL_YMD=${ym}&numOfRows=30&pageNo=1`).then((r) => r.text());
+        return parseXmlNodes(xml, 'item').filter((n) => !xmlVal(n, 'cdealType')).map((n) => {
+          const amtMan = Number(String(xmlVal(n, 'dealAmount')).replace(/[^\d]/g, '')) || 0;
+          const dy = xmlVal(n, 'dealYear'), dm = xmlVal(n, 'dealMonth').padStart(2, '0'), dd = xmlVal(n, 'dealDay').padStart(2, '0');
+          return {
+            reg: `${w.sidoShort} ${w.name}`, aptNm: xmlVal(n, 'aptNm'), umdNm: xmlVal(n, 'umdNm'),
+            areaM2: Number(xmlVal(n, 'excluUseAr')) || 0, floor: xmlVal(n, 'floor'),
+            amtMan, amtEok: +(amtMan / 10000).toFixed(2), dealDate: dy ? `${dy}-${dm}-${dd}` : ym,
+          };
+        });
+      } catch { return []; }
+    })).then((arr) => arr.flat().sort((a, b) => b.dealDate.localeCompare(a.dealDate) || (b.amtMan - a.amtMan))),
+    (async () => {
+      if (S.jobSub === 'work24' && S.jobItems.length) return S.jobItems.filter((x) => x.dday !== null && x.dday >= 0 && x.dday <= 7).slice(0, 8);
+      try {
+        const xml = await fetch(`https://www.work24.go.kr/cm/openApi/call/wk/callOpenApiSvcInfo210L21.do?authKey=${encodeURIComponent(w24Wanted)}&callTp=L&returnType=XML&startPage=1&display=50`).then((r) => r.text());
+        return parseXmlNodes(xml, 'dhsOpenEmpInfo').map((n) => {
+          const endRaw = xmlVal(n, 'empWantedEndt');
+          const endIso = endRaw.length === 8 ? `${endRaw.slice(0, 4)}-${endRaw.slice(4, 6)}-${endRaw.slice(6, 8)}` : endRaw;
+          const dday = endIso.length === 10 ? Math.round((Date.parse(`${endIso}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 86400000) : 99;
+          return { coType: xmlVal(n, 'coClcdNm') || '기업', org: xmlVal(n, 'empBusiNm'), title: xmlVal(n, 'empWantedTitle'), endDate: endIso, dday, url: xmlVal(n, 'empWantedHomepgDetail') || 'https://www.work24.go.kr' };
+        }).filter((x) => x.dday >= 0 && x.dday <= 7).sort((a, b) => a.dday - b.dday).slice(0, 8);
+      } catch { return []; }
+    })(),
+  ]);
+
+  const seedSum = wRegs.reduce((s, w) => s + ((seedByRid[w.rid] || [0])[0] || 0), 0);
+
+  $('reportPaper').innerHTML = `
+    <div class="rep-banner">
+      <div>
+        <div style="font-size:11px;font-weight:700;color:#fde68a;letter-spacing:0.05em">NEXUS ONE PRO · DAILY MORNING BRIEFING (${today})</div>
+        <h2>☀️ 오늘의 관심지역 5대 통합 모닝 브리핑</h2>
+        <p>⭐ 설정 관심지역: ${esc(regNames)} · 실시간 API 자동 집계</p>
+      </div>
+      <div style="text-align:right">
+        <div style="font-size:11px;color:#cbd5e1">감시 권역</div>
+        <div style="font-size:24px;font-weight:900;color:#34d399;line-height:1.1">${wRegs.length}곳</div>
+      </div>
+    </div>
+
+    <div class="rep-grid-4">
+      <div class="quant-box"><div class="q-lbl">🎯 관심권역 입찰</div><div class="q-val" style="color:#d97706">${fmt(wBids.length)}건</div><div class="q-sub">진행·사전규격</div></div>
+      <div class="quant-box"><div class="q-lbl">🌱 최근 30일 인허가</div><div class="q-val" style="color:#059669">${fmt(seedSum)}건</div><div class="q-sub">씨드맵 관내 합계</div></div>
+      <div class="quant-box"><div class="q-lbl">🏢 관심지역 실거래</div><div class="q-val" style="color:#db2777">${fmt(aptRes.length)}건</div><div class="q-sub">${ym.slice(0, 4)}.${ym.slice(4)} 실시간</div></div>
+      <div class="quant-box"><div class="q-lbl">💼 마감임박 공채</div><div class="q-val" style="color:#0284c7">${fmt(jobRes.length)}건</div><div class="q-sub">D-7 이내 핵심</div></div>
+    </div>
+
+    ${w360.length ? `
+      <div class="rep-sec">
+        <h4><span>1. ⭐ 관심 시군구 360° 기회 요약</span></h4>
+        <div class="table-wrap"><table class="data-table">
+          <thead><tr><th>시군구</th><th>통합점수</th><th>법인 / 상가</th><th>2026 신규개업</th><th>관내 인허가(30일)</th></tr></thead>
+          <tbody>${w360.map((r) => `
+            <tr><td><b>${esc(r.fullName)}</b></td><td><span class="tag tag-corp">${r.scores.total}점</span></td><td>${fmt(r.corp.cnt)}사 / ${fmt(r.sbiz.cnt)}개</td><td><b style="color:#059669">+${fmt(r.sbiz.new2026)}</b> (${r.quant?.newRatePct ?? 0}%)</td><td><b>${fmt((seedByRid[r.rid] || [0])[0])}건</b></td></tr>`).join('')}
+          </tbody></table></div>
+      </div>` : ''}
+
+    <div class="rep-sec">
+      <h4><span>2. 🏢 관심지역 최신 아파트 실거래 TOP ${Math.min(8, aptRes.length)}</span></h4>
+      <div class="table-wrap"><table class="data-table">
+        <thead><tr><th>관심지역</th><th>단지명 · 면적 · 층</th><th>거래금액</th><th>계약일</th></tr></thead>
+        <tbody>${aptRes.slice(0, 8).map((x) => `
+          <tr><td><b>${esc(x.reg)}</b></td><td><b>${esc(x.aptNm)}</b> (${esc(x.umdNm)} · ${x.areaM2}㎡ · ${x.floor}층)</td><td><b style="color:#e11d48">${x.amtEok}억</b></td><td>${esc(x.dealDate)}</td></tr>`).join('') || '<tr><td colspan="4" style="text-align:center;color:var(--muted)">조회된 실거래가 없습니다.</td></tr>'}
+        </tbody></table></div>
+    </div>
+
+    <div class="rep-sec">
+      <h4><span>3. 🎯 관심지역 입찰 · 사전규격 (${wBids.length}건) & 💼 마감임박 채용 (${jobRes.length}건)</span></h4>
+      <div class="grid-eq-2">
+        <div class="domain-box">
+          <h4>🎯 관심지역 입찰 TOP 5</h4>
+          ${wBids.slice(0, 5).map((o) => `<div class="domain-stat-row"><span><b>${esc(o.title.slice(0, 26))}</b></span><span>${o.budgetMan > 0 ? `${fmtDec(o.budgetMan / 10000, 1)}억` : esc(o.stageType)}</span></div>`).join('') || '<div style="font-size:12px;color:var(--muted)">해당 권역 진행 공고 없음</div>'}
+        </div>
+        <div class="domain-box">
+          <h4>💼 마감임박 공채 TOP 5</h4>
+          ${jobRes.slice(0, 5).map((j) => `<div class="domain-stat-row"><span><b>${esc(j.org)}</b> ${esc(j.title.slice(0, 18))}</span><span class="tag tag-re" style="font-size:10px">${j.dday === 0 ? 'D-Day' : `D-${j.dday}`}</span></div>`).join('') || '<div style="font-size:12px;color:var(--muted)">마감임박 공고 없음</div>'}
+        </div>
+      </div>
+    </div>
+  `;
+
+  $('reportFoot').innerHTML = `
+    <button id="btnMbPrint" class="btn btn-primary btn-sm" type="button">🖨️ 1P 브리핑 PDF 저장/인쇄</button>
+    <button id="btnMbKakao" class="btn btn-amber btn-sm" type="button">📱 카카오톡 브리핑 복사</button>
+    <button id="btnMbWatch" class="btn btn-emerald btn-sm" type="button" style="margin-left:auto">🔔 관심지역 수정</button>
+  `;
+  $('btnMbPrint')?.addEventListener('click', () => window.print());
+  $('btnMbKakao')?.addEventListener('click', () => {
+    const txt = `[☀️ 넥서스원 ${today} 모닝브리핑]\n• 관심지역: ${regNames}\n• 🎯 입찰 ${wBids.length}건 · 🌱 인허가 ${fmt(seedSum)}건 · 🏢 실거래 ${aptRes.length}건 · 💼 마감임박 채용 ${jobRes.length}건\n` +
+      (aptRes[0] ? `• 최신실거래: ${aptRes[0].reg} ${aptRes[0].aptNm} ${aptRes[0].amtEok}억(${aptRes[0].areaM2}㎡)\n` : '') +
+      (jobRes[0] ? `• 마감임박채용: ${jobRes[0].org} ${jobRes[0].title}(${jobRes[0].dday === 0 ? 'D-Day' : `D-${jobRes[0].dday}`})\n` : '') +
+      `• 바로가기: https://heebonpark.github.io/nx1-p7k9v3/`;
+    navigator.clipboard?.writeText(txt).then(() => toast('📱 카카오톡 공유용 모닝 브리핑이 복사되었습니다!')).catch(() => toast('복사 실패'));
+  });
+  $('btnMbWatch')?.addEventListener('click', () => { closeReportModal(); openWatchAlertModal(); });
 }
 
 function openWatchAlertModal() {
@@ -14388,7 +14518,98 @@ function renderAptTrendPanelHtml(filtered) {
     </div>`;
 }
 
+function enrichAptSignals(items) {
+  const byGroup = new Map();
+  const byUmd = new Map();
+  for (const x of items) {
+    if (x.cdealType) continue;
+    const gk = `${x.aptNm}|${Math.round((x.areaM2 || 0) / 6)}`;
+    if (!byGroup.has(gk)) byGroup.set(gk, []);
+    byGroup.get(gk).push(x);
+    const u = x.umdNm || '-';
+    if (!byUmd.has(u)) byUmd.set(u, { sum: 0, cnt: 0 });
+    if (x.pyPriceMan > 0) { const um = byUmd.get(u); um.sum += x.pyPriceMan; um.cnt++; }
+  }
+  for (const x of items) {
+    x._sig = ''; x._sigLbl = '';
+    if (x.cdealType || !x.amtMan) continue;
+    const gk = `${x.aptNm}|${Math.round((x.areaM2 || 0) / 6)}`;
+    const grp = byGroup.get(gk) || [];
+    const um = byUmd.get(x.umdNm || '-');
+    const umdAvgPy = um && um.cnt >= 3 ? (um.sum / um.cnt) : 0;
+    if (grp.length >= 2) {
+      const avg = grp.reduce((s, o) => s + o.amtMan, 0) / grp.length;
+      const max = Math.max(...grp.map((o) => o.amtMan));
+      if (x.amtMan === max && x.amtMan >= avg * 1.03) {
+        x._sig = 'high'; x._sigLbl = `🔥최고가(+${Math.round(((x.amtMan / avg) - 1) * 100)}%)`;
+      } else if (x.amtMan <= avg * 0.90) {
+        x._sig = 'dip'; x._sigLbl = `📉급매(${Math.round(((x.amtMan / avg) - 1) * 100)}%)`;
+      }
+    }
+    if (!x._sig && umdAvgPy > 0 && x.pyPriceMan > 0) {
+      if (x.pyPriceMan >= umdAvgPy * 1.25) { x._sig = 'high'; x._sigLbl = '🔥동내최상위'; }
+      else if (x.pyPriceMan <= umdAvgPy * 0.80) { x._sig = 'dip'; x._sigLbl = `📉동평균-${Math.round((1 - x.pyPriceMan / umdAvgPy) * 100)}%`; }
+    }
+  }
+}
+
+async function renderAptPricePinMap(filtered, sidoName, sggName) {
+  const box = $('aptLeafletMap');
+  if (!box || typeof L === 'undefined') return;
+  if (S.aptLeafletMap) S.aptLeafletMap = safeDestroyLeafletMap(S.aptLeafletMap);
+  const { vworld } = getApiKeys();
+  const map = L.map(box, { zoomControl: true }).setView([37.5172, 127.0473], 13);
+  S.aptLeafletMap = map;
+  const tileUrl = vworld
+    ? `https://api.vworld.kr/req/wmts/1.0.0/${vworld}/Base/{z}/{y}/{x}.png`
+    : 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png';
+  L.tileLayer(tileUrl, { maxZoom: 19, attribution: '© VWorld' }).addTo(map);
+  if (!S.aptGeoCache) S.aptGeoCache = new Map();
+
+  // Deduplicate top 16 complexes to plot cleanly
+  const uniq = [];
+  const seen = new Set();
+  for (let i = 0; i < filtered.length && uniq.length < 16; i++) {
+    const x = filtered[i];
+    const k = `${x.umdNm}|${x.aptNm}`;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    uniq.push({ idx: i, x });
+  }
+
+  const pts = [];
+  await Promise.all(uniq.map(async ({ idx, x }) => {
+    const qAddr = `${sidoName} ${sggName.split('(')[0]} ${x.umdNm} ${x.jibun}`.trim();
+    let coord = S.aptGeoCache.get(qAddr);
+    if (!coord && vworld) {
+      try {
+        const res = await vworldGeocode(qAddr);
+        if (res?.lat && res?.lon) { coord = [res.lat, res.lon]; S.aptGeoCache.set(qAddr, coord); }
+      } catch {}
+    }
+    if (!coord || S.aptLeafletMap !== map) return;
+    pts.push(coord);
+    const pinBg = x._sig === 'high' ? '#dc2626' : (x._sig === 'dip' ? '#0284c7' : '#db2777');
+    const icon = L.divIcon({
+      className: '',
+      html: `<div style="background:${pinBg};color:#fff;font-weight:800;font-size:11px;padding:3px 7px;border-radius:999px;white-space:nowrap;border:2px solid #fff;box-shadow:0 2px 8px rgba(0,0,0,.35)">${x.amtEok}억 <span style="font-weight:600;opacity:.92">${esc(x.aptNm.slice(0, 6))}</span></div>`,
+      iconSize: [90, 24],
+      iconAnchor: [45, 12],
+    });
+    L.marker(coord, { icon })
+      .addTo(map)
+      .on('click', () => {
+        const tr = $('mainStage').querySelector(`tr[data-apt-idx="${idx}"]`);
+        if (tr) tr.click();
+      });
+  }));
+  if (pts.length && S.aptLeafletMap === map) {
+    try { map.fitBounds(pts, { padding: [36, 36], maxZoom: 15, animate: false }); } catch {}
+  }
+}
+
 function renderAptTradeTab() {
+  enrichAptSignals(S.aptItems);
   const yms = getRecentDealYms(12);
   if (!S.aptYm) S.aptYm = yms[0];
   const sggList = APT_LAWD_BY_SIDO[S.aptSido] || APT_LAWD_BY_SIDO['서울특별시'];
@@ -14418,6 +14639,7 @@ function renderAptTradeTab() {
     if (S.aptBuildRange === 'u2009' && x.buildYear >= 2010) return false;
     if (S.aptDealType && x.dealingGbn !== S.aptDealType) return false;
     if (S.aptBuyerType && !x.buyerGbn.includes(S.aptBuyerType)) return false;
+    if (S.aptSignal && x._sig !== S.aptSignal) return false;
     return true;
   });
 
@@ -14446,6 +14668,7 @@ function renderAptTradeTab() {
           <p class="card-sub">국토교통부 실거래가 상세자료 실시간 API (${esc(S.aptSido)} ${esc(curSggName)} · ${S.aptYm.slice(0, 4)}.${S.aptYm.slice(4)} 기준 최근 ${S.aptMonths}개월)</p>
         </div>
         <div style="display:flex;gap:5px;flex-wrap:wrap">
+          <button id="btnAptMapToggle" class="btn btn-sm ${S.aptShowMap ? 'btn-primary' : ''}" type="button">🗺️ 지도 가격핀 ${S.aptShowMap ? 'ON' : ''}</button>
           <button id="btnAptRefresh" class="btn btn-primary btn-sm" type="button" ${S.aptLoading ? 'disabled' : ''}>${S.aptLoading ? '⏳ 조회 중…' : '🔄 실시간 조회'}</button>
           <button id="btnAptCsv" class="btn btn-emerald btn-sm" type="button">📥 CSV (${fmt(filtered.length)})</button>
           <button id="btnAptReset" class="btn btn-sm" type="button">초기화</button>
@@ -14484,6 +14707,8 @@ function renderAptTradeTab() {
         <input id="fAptQ" class="input nx-q-inp" value="${esc(S.aptQ)}" placeholder="🔍 아파트 단지명 · 법정동 · 도로명 검색" />
         <button id="btnAptQ84" type="button" class="toggle-pill ${S.aptAreaRange === '59-85' ? 'on' : ''}">📐 국평(59~85㎡)</button>
         <button id="btnAptQNew" type="button" class="toggle-pill ${S.aptBuildRange === '2020+' ? 'on-emerald' : ''}">✨ 신축(2020+)</button>
+        <button id="btnAptQHigh" type="button" class="toggle-pill ${S.aptSignal === 'high' ? 'on' : ''}">🔥 최고가</button>
+        <button id="btnAptQDip" type="button" class="toggle-pill ${S.aptSignal === 'dip' ? 'on-emerald' : ''}">📉 급매(-10%↓)</button>
         <button id="btnAptQCorp" type="button" class="toggle-pill ${S.aptBuyerType === '법인' ? 'on' : ''}">🏢 법인매수</button>
         <button id="btnAptFilterToggle" type="button" class="btn btn-sm ${S.aptFilterOpen ? 'btn-primary' : ''}">
           🎛️ 상세조건${optCnt > 0 ? `<span class="nx-filter-badge">${optCnt}</span>` : ''} ${S.aptFilterOpen ? '▴' : '▾'}
@@ -14562,6 +14787,8 @@ function renderAptTradeTab() {
         </div>
       </div>
 
+      ${S.aptShowMap ? '<div id="aptLeafletMap" class="leaflet-box" style="height:370px;margin-bottom:10px;border-radius:12px"></div>' : ''}
+
       <div class="table-wrap">
         <table class="data-table">
           <thead><tr><th>계약일</th><th>단지명 · 법정동</th><th>거래금액 (평당가)</th><th>전용면적 · 층</th><th>건축년 · 유형</th><th>액션</th></tr></thead>
@@ -14571,7 +14798,7 @@ function renderAptTradeTab() {
                 <tr data-apt-idx="${(S.aptPage - 1) * perPage + idx}" style="cursor:pointer">
                   <td style="white-space:nowrap"><b>${esc(x.dealDate)}</b>${x.cdealType ? ' <span class="tag tag-re" style="font-size:10px">해제</span>' : ''}</td>
                   <td><b>${esc(x.aptNm)}</b><div style="font-size:11px;color:var(--muted)">${esc(x.umdNm)} ${esc(x.jibun)}${x.roadNm ? ` · ${esc(x.roadNm)}` : ''}</div></td>
-                  <td style="white-space:nowrap"><b style="color:#e11d48;font-size:13.5px">${x.amtEok}억</b> <span style="font-size:11px;color:var(--muted)">(${fmt(x.amtMan)}만)</span><div style="font-size:10.5px;color:#059669">평당 ${fmt(x.pyPriceMan)}만</div></td>
+                  <td style="white-space:nowrap"><b style="color:#e11d48;font-size:13.5px">${x.amtEok}억</b> <span style="font-size:11px;color:var(--muted)">(${fmt(x.amtMan)}만)</span>${x._sigLbl ? ` <span class="tag ${x._sig === 'high' ? 'tag-re' : 'tag-sbiz'}" style="font-size:9.5px;padding:1px 5px">${esc(x._sigLbl)}</span>` : ''}<div style="font-size:10.5px;color:#059669">평당 ${fmt(x.pyPriceMan)}만</div></td>
                   <td style="white-space:nowrap"><b>${x.areaM2}㎡</b> (${x.pyeong}평)<div style="font-size:11px;color:var(--muted)">${x.floor}층</div></td>
                   <td style="white-space:nowrap">${x.buildYear || '-'}년<div style="font-size:10.5px;color:var(--muted)">${esc(x.dealingGbn)}${x.buyerGbn && x.buyerGbn !== '-' ? ` · 매수:${esc(x.buyerGbn)}` : ''}</div></td>
                   <td style="white-space:nowrap">
@@ -14606,10 +14833,16 @@ function renderAptTradeTab() {
   $('aptFilterScrim')?.addEventListener('click', () => toggleAptFilter(false));
   $('btnAptSheetApply')?.addEventListener('click', () => toggleAptFilter(false));
   const resetApt = () => {
-    S.aptQ = ''; S.aptAreaRange = ''; S.aptPriceRange = ''; S.aptBuildRange = '';
+    S.aptQ = ''; S.aptAreaRange = ''; S.aptPriceRange = ''; S.aptBuildRange = ''; S.aptSignal = '';
     S.aptDealType = ''; S.aptBuyerType = ''; S.aptHideCancel = true; S.aptSort = 'dateDesc'; S.aptPage = 1;
     renderAptTradeTab();
   };
+  $('btnAptMapToggle')?.addEventListener('click', () => { S.aptShowMap = !S.aptShowMap; renderAptTradeTab(); });
+  $('btnAptQHigh')?.addEventListener('click', () => { S.aptSignal = S.aptSignal === 'high' ? '' : 'high'; S.aptPage = 1; renderAptTradeTab(); });
+  $('btnAptQDip')?.addEventListener('click', () => { S.aptSignal = S.aptSignal === 'dip' ? '' : 'dip'; S.aptPage = 1; renderAptTradeTab(); });
+  if (S.aptShowMap && !S.aptLoading && filtered.length) {
+    setTimeout(() => renderAptPricePinMap(filtered, S.aptSido, curSggName), 40);
+  }
   $('btnAptReset')?.addEventListener('click', resetApt);
   $('btnAptSheetReset')?.addEventListener('click', resetApt);
   $('btnAptWatchModal')?.addEventListener('click', openWatchAlertModal);
@@ -14844,6 +15077,47 @@ function saveJobNotes() {
   try { localStorage.setItem(tStorageKey('nx1_job_notes_v1'), JSON.stringify(S.jobNotes || {})); } catch {}
 }
 
+function normCorpMatchKey(name) {
+  return String(name || '')
+    .replace(/\(주\)|㈜|주식회사|\(유\)|유한회사|\(사\)|\(재\)|코퍼레이션|코리아|한국/g, '')
+    .replace(/[\s·\-_.()\[\]]+/g, '')
+    .toLowerCase()
+    .trim();
+}
+
+function matchCorpForJob(orgName) {
+  if (!S.corpLoaded || !S.corps?.length) return null;
+  if (!S._corpNameIdx) {
+    const idxMap = new Map();
+    const inds = S.core?.corpMeta?.industries || [];
+    for (let i = 0; i < S.corps.length; i++) {
+      const r = S.corps[i];
+      const k = normCorpMatchKey(r[0]);
+      if (k.length < 2) continue;
+      const biz = String(r[6] || '').replace(/\D/g, '');
+      const enr = S.corpEnrichMap?.get(biz);
+      const revInfo = resolveCorpRevenue(r, enr, inds);
+      const emp = enr?.[12] || enr?.[9] || 0;
+      const score = (revInfo.won || 0) + emp * 1e7;
+      const prev = idxMap.get(k);
+      if (!prev || score > prev.score) {
+        idxMap.set(k, {
+          idx: i, score, name: r[0],
+          revEok: revInfo.won > 0 ? Math.round(revInfo.won / 1e8) : 0,
+          revKind: revInfo.kind || '',
+          emp,
+          salMan: enr?.[15] > 1000000 ? Math.round((enr[15] * 12) / 10000) : 0,
+          ind: inds[r[12]] || '',
+        });
+      }
+    }
+    S._corpNameIdx = idxMap;
+  }
+  const key = normCorpMatchKey(orgName);
+  if (key.length < 2) return null;
+  return S._corpNameIdx.get(key) || null;
+}
+
 function openJobDrawer(x) {
   const jk = `${x.src}|${x.org}|${x.title}`;
   const notes = getJobNotes();
@@ -14851,6 +15125,8 @@ function openJobDrawer(x) {
   const curMark = S.jobMarks[jk] || '';
   const orgClean = String(x.org || '').replace(/\(주\)|㈜|주식회사/g, '').trim();
   const ddayTxt = x.dday !== null ? (x.dday < 0 ? '마감' : (x.dday === 0 ? 'D-Day (오늘 마감!)' : `D-${x.dday}`)) : '상시·미정';
+  const corpM = matchCorpForJob(x.org);
+  const motiveDraft = `[${orgClean} — ${x.title} 지원동기·면접 체크포인트]\n• 기업핵심: ${orgClean} (${x.coType}${corpM?.ind ? ` · ${corpM.ind}` : ''}${corpM?.revEok ? ` · 매출 ${fmt(corpM.revEok)}억` : ''}${corpM?.emp ? ` · 임직원 ${fmt(corpM.emp)}명` : ''})\n• 지원동기 초안: "${orgClean}의 ${corpM?.ind || x.coType} 분야 경쟁력과 성장성에 주목해 왔습니다. 이번 '${x.title}' 직무에서 보유한 실무 역량을 바탕으로 입사 초기부터 현업 성과에 기여하겠습니다."\n• 예상질문①: ${orgClean}의 최근 사업 방향과 본인이 지원한 '${x.title}' 직무가 연결되는 핵심 역량은?\n• 예상질문②: 제한된 일정(${x.empType}) 속에서 팀과 협업해 문제를 해결한 구체적 사례는?\n• 예상질문③: 입사 후 90일 내 성과를 내기 위한 본인의 실행 계획은?`;
 
   openDrawer({
     title: `${x.org}`,
@@ -14861,6 +15137,28 @@ function openJobDrawer(x) {
         <div class="domain-stat-row"><span>기업규모 / 출처</span><b>${esc(x.coType)} (${esc(x.src)})</b></div>
         <div class="domain-stat-row"><span>고용형태 / 대상</span><b>${esc(x.empType || '-')}</b></div>
         <div class="domain-stat-row"><span>접수기간 / 마감</span><b>${esc(x.startDate ? `${x.startDate} ~ ` : '')}${esc(x.endDate || '-')} <span class="tag ${x.dday !== null && x.dday <= 7 ? 'tag-re' : 'tag-sbiz'}" style="margin-left:4px">${esc(ddayTxt)}</span></b></div>
+      </div>
+
+      ${corpM ? `
+        <div class="domain-box" style="margin-bottom:12px;border-color:rgba(79,70,229,.35);background:rgba(79,70,229,.05)">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+            <span style="font-size:12px;font-weight:800;color:var(--c-corp)">🏢 12만 기업분석 자동 매칭 (DART·국민연금)</span>
+            <button id="dwJobOpenCorpDetail" type="button" class="btn btn-primary btn-sm" style="padding:2px 8px;font-size:11px">재무·3개년 상세 →</button>
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;font-size:12px">
+            <div><span style="color:var(--muted);font-size:10.5px">${corpM.revKind === 'dart' ? '공시매출' : '추정매출'}</span><br/><b style="color:#4f46e5">${corpM.revEok ? `${fmt(corpM.revEok)}억` : '-'}</b></div>
+            <div><span style="color:var(--muted);font-size:10.5px">국민연금 인원</span><br/><b>${corpM.emp ? `${fmt(corpM.emp)}명` : '-'}</b></div>
+            <div><span style="color:var(--muted);font-size:10.5px">추정 평균연봉</span><br/><b style="color:#059669">${corpM.salMan ? `~${fmt(corpM.salMan)}만` : '-'}</b></div>
+          </div>
+          ${corpM.ind ? `<div style="font-size:11px;color:var(--muted);margin-top:5px">업종: ${esc(corpM.ind)}</div>` : ''}
+        </div>` : ''}
+
+      <div class="domain-box" style="margin-bottom:12px;border-color:rgba(5,150,105,.35);background:rgba(5,150,105,.04)">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+          <span style="font-size:12px;font-weight:800;color:#059669">✨ 기업 실데이터 기반 지원동기 & 면접 체크포인트 3선</span>
+          <button id="dwJobCopyMotive" type="button" class="btn btn-emerald btn-sm" style="padding:2px 8px;font-size:11px">📋 초안 복사</button>
+        </div>
+        <div style="font-size:11.5px;line-height:1.6;color:var(--text-2);white-space:pre-line">${esc(motiveDraft)}</div>
       </div>
 
       <div class="domain-box" style="margin-bottom:12px">
@@ -14913,6 +15211,12 @@ function openJobDrawer(x) {
         saveJobNotes();
         toast('💾 취준생 지원 메모가 저장되었습니다!');
         if (S.tab === 'jobs') renderJobsTab();
+      });
+      $('dwJobOpenCorpDetail')?.addEventListener('click', () => {
+        if (corpM) openCorpDrawer(corpM.idx);
+      });
+      $('dwJobCopyMotive')?.addEventListener('click', () => {
+        navigator.clipboard?.writeText(motiveDraft).then(() => toast('✨ 지원동기·면접 예상질문 초안이 복사되었습니다!')).catch(() => toast('복사 실패'));
       });
       $('dwJobCorp')?.addEventListener('click', () => {
         closeDrawer();
@@ -15118,6 +15422,9 @@ function renderJobsTab() {
   if (S.jobLoadedSub !== S.jobSub && !S.jobLoading) {
     fetchJobsLive();
   }
+  if (!S.corpLoaded && !S.corpLoading) {
+    ensureCorpLoaded().then(() => { if (S.tab === 'jobs') renderJobsTab(); }).catch(() => {});
+  }
   const jobKeyOf = (x) => `${x.src}|${x.org}|${x.title}`;
   const markMeta = {
     '': { lbl: '☆ 관심', cls: '' },
@@ -15301,12 +15608,16 @@ function renderJobsTab() {
                 const mk = S.jobMarks[jk] || '';
                 const mm = markMeta[mk] || markMeta[''];
                 const jNote = getJobNotes()[jk] || '';
+                const corpM = matchCorpForJob(x.org);
                 const orgClean = String(x.org || '').replace(/\(주\)|㈜|주식회사/g, '').trim();
                 return `
-                <tr data-job-open="${absIdx}" style="cursor:pointer" title="클릭하여 상세 드로어 · 지원 메모 열기">
+                <tr data-job-open="${absIdx}" style="cursor:pointer" title="클릭하여 상세 드로어 · 기업매칭 · 지원 메모 열기">
                   <td style="white-space:nowrap"><span class="tag tag-corp">${esc(x.coType)}</span><div style="font-size:10.5px;color:var(--muted);margin-top:2px">${esc(x.src)}</div></td>
                   <td>
-                    <div style="font-size:11.5px;font-weight:800;color:#2563eb">${esc(x.org)}</div>
+                    <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap">
+                      <span style="font-size:11.5px;font-weight:800;color:#2563eb">${esc(x.org)}</span>
+                      ${corpM ? `<button type="button" class="tag tag-sbiz" data-job-corp-idx="${corpM.idx}" style="border:none;cursor:pointer;font-size:10px;padding:1px 6px" title="12만 기업분석 상세보기">${corpM.revEok ? `💰매출 ${fmt(corpM.revEok)}억` : ''}${corpM.emp ? ` · 👥${fmt(corpM.emp)}명` : ''}${corpM.salMan ? ` · 💵~${fmt(corpM.salMan)}만` : ''}</button>` : ''}
+                    </div>
                     <div style="font-weight:800;color:var(--text)">${esc(x.title)} <a href="${esc(x.url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()" style="font-size:11px;color:#0284c7;text-decoration:none" title="공고 원문 새 탭 열기">↗</a></div>
                     ${jNote ? `<div style="font-size:11px;color:#b45309;margin-top:2px">📝 ${esc(jNote.slice(0, 60))}${jNote.length > 60 ? '…' : ''}</div>` : ''}
                   </td>
@@ -15461,6 +15772,12 @@ function renderJobsTab() {
     b.addEventListener('click', () => {
       const x = filtered[Number(b.dataset.jobIcs)];
       if (x) { downloadJobIcs(x); toast(`📅 [${x.org}] 마감일 캘린더(.ics) 저장 완료!`); }
+    });
+  });
+  $('mainStage').querySelectorAll('[data-job-corp-idx]').forEach((b) => {
+    b.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openCorpDrawer(Number(b.dataset.jobCorpIdx));
     });
   });
   $('mainStage').querySelectorAll('[data-job-corp]').forEach((b) => {
@@ -16682,6 +16999,7 @@ async function init() {
   $('reportClose')?.addEventListener('click', closeReportModal);
   $('reportBackdrop')?.addEventListener('click', (e) => { if (e.target === $('reportBackdrop')) closeReportModal(); });
   $('brandHome')?.addEventListener('click', () => switchTab('overview'));
+  $('btnMorningBrief')?.addEventListener('click', openMorningBriefModal);
   $('btnWatchAlerts')?.addEventListener('click', openWatchAlertModal);
   $('btnGoPipe')?.addEventListener('click', () => switchTab('hub'));
   $('drawerClose')?.addEventListener('click', closeDrawer);

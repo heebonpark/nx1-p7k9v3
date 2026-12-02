@@ -164,7 +164,7 @@ const SALES_PACKAGES = {
     label: '🟣 PREMIUM',
     priceMan: 119,
     sub: '5대 도메인 전체 (크몽 119만원)',
-    tabs: { overview: true, corp: true, bid: true, sbiz: true, seedmap: true, realestate: true, apttrade: true, jobs: true, hub: true },
+    tabs: { overview: true, corp: true, bid: true, onbid: true, sbiz: true, seedmap: true, realestate: true, apttrade: true, jobs: true, hub: true },
     features: { bidDetail: true, bidSim: true, bidAwards: true, bidPartners: true, bidA4: true, bid1km: true },
     appLinks: { showSection: false, corp: false, bid: false, sbiz: false, re: false },
   },
@@ -172,7 +172,7 @@ const SALES_PACKAGES = {
     label: '👑 ENTERPRISE / 마스터',
     priceMan: 250,
     sub: '화이트라벨 B2B · 5대 도메인+개별앱 (250만원+)',
-    tabs: { overview: true, corp: true, bid: true, sbiz: true, seedmap: true, realestate: true, apttrade: true, jobs: true, hub: true },
+    tabs: { overview: true, corp: true, bid: true, onbid: true, sbiz: true, seedmap: true, realestate: true, apttrade: true, jobs: true, hub: true },
     features: { bidDetail: true, bidSim: true, bidAwards: true, bidPartners: true, bidA4: true, bid1km: true },
     appLinks: { showSection: true, corp: true, bid: true, sbiz: true, re: true },
   },
@@ -1379,6 +1379,9 @@ function applyAdminConfig(rerender = false) {
   }
   if (cfg.tabs && cfg.tabs.jobs === undefined) {
     cfg.tabs.jobs = !S.isBuyerMode || cfg.pkg === 'enterprise' || cfg.pkg === 'premium';
+  }
+  if (cfg.tabs && cfg.tabs.onbid === undefined) {
+    cfg.tabs.onbid = !S.isBuyerMode || cfg.pkg === 'enterprise' || cfg.pkg === 'premium';
   }
   const enabledTabs = Object.keys(cfg.tabs).filter((k) => cfg.tabs[k]);
   if (!enabledTabs.length) { cfg.tabs.bid = true; enabledTabs.push('bid'); }

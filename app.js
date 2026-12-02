@@ -4613,8 +4613,6 @@ async function unlockAndBoot(key) {
   if (initTab) {
     S.tab = initTab;
     document.querySelectorAll('[data-tab]').forEach((el) => el.classList.toggle('active', el.dataset.tab === initTab));
-    const activeMob = document.querySelector(`#mobileNav [data-tab="${initTab}"]`);
-    if (activeMob) setTimeout(() => activeMob.scrollIntoView({ behavior: 'auto', inline: 'center', block: 'nearest' }), 50);
   }
 
   // Enrich all loaded opportunities with accurate 229-sigungu rid & WGS84 coords
@@ -4622,6 +4620,12 @@ async function unlockAndBoot(key) {
 
   $('lockScreen').classList.add('hidden');
   $('appShell').classList.remove('hidden');
+  if (initTab) {
+    requestAnimationFrame(() => {
+      const activeMob = document.querySelector(`#mobileNav [data-tab="${initTab}"]`);
+      if (activeMob) activeMob.scrollIntoView({ behavior: 'auto', inline: 'center', block: 'nearest' });
+    });
+  }
   updateWatchBadge();
   applyAdminConfig(false);
   if (!renderLicenseLockWallIfNeeded()) {
@@ -15008,43 +15012,59 @@ function renderAptTradeTab() {
 // =========================================================================
 // TAB 8: 💼 채용 · 일자리 PRO (고용24 3종 + 공공·지방공기업 2종 상세조건 조회)
 // =========================================================================
+async function fetchTextTimeout(url, timeoutMs = 12000) {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { signal: ctrl.signal });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return await res.text();
+  } finally {
+    clearTimeout(t);
+  }
+}
+
 async function fetchJobsLive({ append = false } = {}) {
   if (S.jobLoading) return;
   S.jobLoading = true;
+  S.jobError = '';
   const { dataGoEnc, w24Wanted, w24Job, w24Pgm } = getApiKeys();
   const sub = S.jobSub;
   const targetPage = (append && sub === 'work24') ? ((S.jobApiPage || 1) + 1) : 1;
   if (!append && S.tab === 'jobs') renderJobsTab();
+  const parseWork24Open = (xml) => {
+    const todayIso = getTodayKstIso();
+    return parseXmlNodes(xml, 'dhsOpenEmpInfo').map((n) => {
+      const endRaw = xmlVal(n, 'empWantedEndt');
+      const endIso = endRaw.length === 8 ? `${endRaw.slice(0, 4)}-${endRaw.slice(4, 6)}-${endRaw.slice(6, 8)}` : endRaw;
+      const stdRaw = xmlVal(n, 'empWantedStdt');
+      const stdIso = stdRaw.length === 8 ? `${stdRaw.slice(0, 4)}-${stdRaw.slice(4, 6)}-${stdRaw.slice(6, 8)}` : stdRaw;
+      const dday = endIso && endIso.length === 10 ? Math.round((Date.parse(`${endIso}T00:00:00Z`) - Date.parse(`${todayIso}T00:00:00Z`)) / 86400000) : null;
+      return {
+        src: '고용24 공채',
+        coType: xmlVal(n, 'coClcdNm') || '기업',
+        org: xmlVal(n, 'empBusiNm') || '-',
+        title: xmlVal(n, 'empWantedTitle') || '-',
+        empType: xmlVal(n, 'empWantedTypeNm') || '정규/인턴',
+        startDate: stdIso,
+        endDate: endIso,
+        dday,
+        url: xmlVal(n, 'empWantedHomepgDetail') || 'https://www.work24.go.kr',
+      };
+    });
+  };
   try {
     let items = [];
     let total = 0;
     if (sub === 'work24') {
-      const xml = await fetch(`https://www.work24.go.kr/cm/openApi/call/wk/callOpenApiSvcInfo210L21.do?authKey=${encodeURIComponent(w24Wanted)}&callTp=L&returnType=XML&startPage=${targetPage}&display=100`).then((r) => r.text());
+      const xml = await fetchTextTimeout(`https://www.work24.go.kr/cm/openApi/call/wk/callOpenApiSvcInfo210L21.do?authKey=${encodeURIComponent(w24Wanted)}&callTp=L&returnType=XML&startPage=${targetPage}&display=100`, 12000);
       total = Number(xml.match(/<total>([^<]+)<\/total>/)?.[1] || 0);
-      const todayIso = getTodayKstIso();
-      items = parseXmlNodes(xml, 'dhsOpenEmpInfo').map((n) => {
-        const endRaw = xmlVal(n, 'empWantedEndt');
-        const endIso = endRaw.length === 8 ? `${endRaw.slice(0, 4)}-${endRaw.slice(4, 6)}-${endRaw.slice(6, 8)}` : endRaw;
-        const stdRaw = xmlVal(n, 'empWantedStdt');
-        const stdIso = stdRaw.length === 8 ? `${stdRaw.slice(0, 4)}-${stdRaw.slice(4, 6)}-${stdRaw.slice(6, 8)}` : stdRaw;
-        const dday = endIso && endIso.length === 10 ? Math.round((Date.parse(`${endIso}T00:00:00Z`) - Date.parse(`${todayIso}T00:00:00Z`)) / 86400000) : null;
-        return {
-          src: '고용24 공채',
-          coType: xmlVal(n, 'coClcdNm') || '기업',
-          org: xmlVal(n, 'empBusiNm') || '-',
-          title: xmlVal(n, 'empWantedTitle') || '-',
-          empType: xmlVal(n, 'empWantedTypeNm') || '정규/인턴',
-          startDate: stdIso,
-          endDate: endIso,
-          dday,
-          url: xmlVal(n, 'empWantedHomepgDetail') || 'https://www.work24.go.kr',
-        };
-      });
+      items = parseWork24Open(xml);
       if ($('cntJobs')) $('cntJobs').textContent = `${fmt(total || items.length)}건`;
     } else if (sub === 'public') {
       const [x1, x2] = await Promise.all([
-        fetch(`https://apis.data.go.kr/1760000/PblJobService/getItem?serviceKey=${dataGoEnc}&pageNo=1&numOfRows=50`).then((r) => r.text()).catch(() => ''),
-        fetch(`https://apis.data.go.kr/B551982/openApiEmployInfo/openXmlEmployInfo?serviceKey=${dataGoEnc}&pageNo=1&numOfRows=50&type=xml`).then((r) => r.text()).catch(() => ''),
+        dataGoEnc ? fetchTextTimeout(`https://apis.data.go.kr/1760000/PblJobService/getItem?serviceKey=${dataGoEnc}&pageNo=1&numOfRows=50`, 10000).catch(() => '') : Promise.resolve(''),
+        dataGoEnc ? fetchTextTimeout(`https://apis.data.go.kr/B551982/openApiEmployInfo/openXmlEmployInfo?serviceKey=${dataGoEnc}&pageNo=1&numOfRows=50&type=xml`, 10000).catch(() => '') : Promise.resolve(''),
       ]);
       const n1 = parseXmlNodes(x1, 'item').map((n) => ({
         src: '인사혁신처', coType: '공공기관', org: xmlVal(n, 'instNm') || xmlVal(n, 'orgNm') || '공공기관',
@@ -15061,10 +15081,17 @@ async function fetchJobsLive({ append = false } = {}) {
         url: 'https://www.cleaneye.go.kr',
       }));
       items = [...n1, ...n2];
+      // If PblJobService & cleaneye have 0 active postings today, supplement with Work24 공기업·공공기관 openings!
+      if (!items.length && w24Wanted) {
+        const wXml = await fetchTextTimeout(`https://www.work24.go.kr/cm/openApi/call/wk/callOpenApiSvcInfo210L21.do?authKey=${encodeURIComponent(w24Wanted)}&callTp=L&returnType=XML&startPage=1&display=100`, 12000).catch(() => '');
+        items = parseWork24Open(wXml)
+          .filter((x) => /공기업|공공|기관|공사|공단|연구원|재단|학교|병원/.test(`${x.coType} ${x.org}`))
+          .map((x) => ({ ...x, src: '고용24 공공' }));
+      }
       total = items.length;
     } else if (sub === 'jobdict') {
       const kw = S.jobQ.trim() || '개발';
-      const xml = await fetch(`https://www.work24.go.kr/cm/openApi/call/wk/callOpenApiSvcInfo212L01.do?authKey=${encodeURIComponent(w24Job)}&returnType=XML&target=JOBCD&srchType=K&keyword=${encodeURIComponent(kw)}`).then((r) => r.text());
+      const xml = await fetchTextTimeout(`https://www.work24.go.kr/cm/openApi/call/wk/callOpenApiSvcInfo212L01.do?authKey=${encodeURIComponent(w24Job)}&returnType=XML&target=JOBCD&srchType=K&keyword=${encodeURIComponent(kw)}`, 12000);
       total = Number(xml.match(/<total>([^<]+)<\/total>/)?.[1] || 0);
       items = parseXmlNodes(xml, 'jobList').map((n) => ({
         src: '직업정보', coType: xmlVal(n, 'jobClcdNM') || '직종',
@@ -15075,7 +15102,7 @@ async function fetchJobsLive({ append = false } = {}) {
         url: `https://www.work24.go.kr/wk/a/b/1200/retriveDtlEmpSrchList.do?keyword=${encodeURIComponent(xmlVal(n, 'jobNm'))}`,
       }));
     } else if (sub === 'pgm') {
-      const xml = await fetch(`https://www.work24.go.kr/cm/openApi/call/wk/callOpenApiSvcInfo217L01.do?authKey=${encodeURIComponent(w24Pgm)}&returnType=XML&startPage=1&display=50`).then((r) => r.text());
+      const xml = await fetchTextTimeout(`https://www.work24.go.kr/cm/openApi/call/wk/callOpenApiSvcInfo217L01.do?authKey=${encodeURIComponent(w24Pgm)}&returnType=XML&startPage=1&display=50`, 12000);
       total = Number(xml.match(/<total>([^<]+)<\/total>/)?.[1] || 0);
       items = parseXmlNodes(xml, 'empPgmSchdInvite').map((n) => ({
         src: '취업역량', coType: '고용센터', org: xmlVal(n, 'orgNm') || '고용센터',
@@ -15097,10 +15124,24 @@ async function fetchJobsLive({ append = false } = {}) {
       S.jobPage = 1;
     }
     S.jobTotal = total || S.jobItems.length;
-    S.jobLoadedSub = sub;
+    if (items.length && sub !== 'jobdict') {
+      try { localStorage.setItem(tStorageKey(`nx1_job_cache_v1_${sub}`), JSON.stringify({ ts: Date.now(), total: S.jobTotal, items: S.jobItems.slice(0, 100) })); } catch {}
+    }
   } catch (e) {
-    toast(`채용정보 조회 오류: ${e.message}`);
+    const errMsg = e?.name === 'AbortError' ? '응답 시간 초과 (12초)' : (e?.message || '네트워크 연결 오류');
+    S.jobError = errMsg;
+    // Graceful mobile cache fallback so screen never breaks!
+    try {
+      const cached = JSON.parse(localStorage.getItem(tStorageKey(`nx1_job_cache_v1_${sub}`)) || 'null');
+      if (cached?.items?.length && !append) {
+        S.jobItems = cached.items;
+        S.jobTotal = cached.total || cached.items.length;
+        S.jobError = `실시간 연결 지연(${errMsg}) — 최근 저장 데이터 표시 중`;
+      }
+    } catch {}
+    toast(`⚠️ 채용정보 조회 지연: ${errMsg}`);
   } finally {
+    S.jobLoadedSub = sub; // Prevent infinite retry loop on mobile network errors!
     S.jobLoading = false;
     if (S.tab === 'jobs') renderJobsTab();
   }
@@ -15466,7 +15507,8 @@ function renderJobsTab() {
   if (S.jobLoadedSub !== S.jobSub && !S.jobLoading) {
     fetchJobsLive();
   }
-  if (!S.corpLoaded && !S.corpLoading) {
+  const isMobile = typeof window !== 'undefined' && window.innerWidth <= 820;
+  if (!isMobile && !S.corpLoaded && !S.corpLoading) {
     ensureCorpLoaded().then(() => { if (S.tab === 'jobs') renderJobsTab(); }).catch(() => {});
   }
   const jobKeyOf = (x) => `${x.src}|${x.org}|${x.title}`;
@@ -15512,6 +15554,7 @@ function renderJobsTab() {
           <p class="card-sub">고용24 공채속보·직업정보·취업역량 + 공공·지방공기업 5종 API · 사람인/인크루트/잡코리아 등 9대 채용포털 키워드 연동</p>
         </div>
         <div style="display:flex;gap:5px;flex-wrap:wrap">
+          ${!S.corpLoaded ? `<button id="btnJobLoadCorp" class="btn btn-sm" type="button" ${S.corpLoading ? 'disabled' : ''}>${S.corpLoading ? '⏳ 기업매칭 중…' : '🏢 매출·연봉 매칭'}</button>` : ''}
           <button id="btnJobRefresh" class="btn btn-primary btn-sm" type="button" ${S.jobLoading ? 'disabled' : ''}>${S.jobLoading ? '⏳ 조회 중…' : '🔄 실시간 갱신'}</button>
           <button id="btnJobCopyMarked" class="btn btn-amber btn-sm" type="button">📋 관심요약 (${markedCnt})</button>
           <button id="btnJobCsv" class="btn btn-emerald btn-sm" type="button">📥 CSV (${fmt(filtered.length)})</button>
@@ -15641,7 +15684,13 @@ function renderJobsTab() {
           </div>
         </div>` : ''}
 
-      <div class="table-wrap">
+      ${S.jobError ? `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:8px 11px;margin-bottom:10px;border-radius:10px;background:rgba(225,29,72,.08);border:1px solid rgba(225,29,72,.3);font-size:12px;color:#be123c">
+          <span>⚠️ ${esc(S.jobError)}</span>
+          <button id="btnJobRetry" type="button" class="btn btn-primary btn-sm" style="padding:3px 9px;font-size:11px">🔄 다시 시도</button>
+        </div>` : ''}
+
+      <div class="table-wrap job-desk-table">
         <table class="data-table">
           <thead><tr><th>구분 · 기업규모</th><th>기업/기관명 · 채용제목</th><th>유형 · 대상</th><th>기간 · 마감</th><th>취준생 편의 · 연동</th></tr></thead>
           <tbody>
@@ -15684,6 +15733,44 @@ function renderJobsTab() {
         </table>
       </div>
 
+      <div class="job-mob-list">
+        ${S.jobLoading ? '<div style="text-align:center;padding:28px;color:var(--muted);font-size:13px">⏳ 고용24 · 공공채용 실시간 데이터 불러오는 중…</div>'
+          : (pageRows.map((x, idx) => {
+            const absIdx = (S.jobPage - 1) * perPage + idx;
+            const jk = jobKeyOf(x);
+            const mk = S.jobMarks[jk] || '';
+            const mm = markMeta[mk] || markMeta[''];
+            const jNote = getJobNotes()[jk] || '';
+            const corpM = matchCorpForJob(x.org);
+            const orgClean = String(x.org || '').replace(/\(주\)|㈜|주식회사/g, '').trim();
+            return `
+            <div class="job-mob-card" data-job-open="${absIdx}">
+              <div class="job-mob-top">
+                <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap">
+                  <span class="tag tag-corp" style="font-size:10.5px">${esc(x.coType)}</span>
+                  <span style="font-size:12px;font-weight:800;color:#2563eb">${esc(x.org)}</span>
+                </div>
+                ${x.dday !== null ? `<span class="tag ${x.dday <= 7 ? 'tag-re' : 'tag-sbiz'}" style="font-size:10.5px">${x.dday < 0 ? '마감' : (x.dday === 0 ? 'D-Day' : `D-${x.dday}`)}</span>` : ''}
+              </div>
+              ${corpM ? `<div><button type="button" class="tag tag-sbiz" data-job-corp-idx="${corpM.idx}" style="border:none;cursor:pointer;font-size:10.5px;padding:2px 7px">${corpM.revEok ? `💰매출 ${fmt(corpM.revEok)}억` : ''}${corpM.emp ? ` · 👥${fmt(corpM.emp)}명` : ''}${corpM.salMan ? ` · 💵~${fmt(corpM.salMan)}만` : ''}</button></div>` : ''}
+              <div class="job-mob-title">${esc(x.title)}</div>
+              <div class="job-mob-meta">
+                <span>${esc(x.empType)}</span>
+                <span>📅 ${esc(x.endDate || '-')}</span>
+                <span>${esc(x.src)}</span>
+              </div>
+              ${jNote ? `<div style="font-size:11px;color:#b45309">📝 ${esc(jNote.slice(0, 60))}</div>` : ''}
+              <div class="job-mob-acts">
+                <button type="button" class="btn btn-sm ${mm.cls}" data-job-mark="${absIdx}" style="padding:4px 8px;font-size:11px">${mm.lbl}</button>
+                <a href="https://www.saramin.co.kr/zf_user/search?searchword=${encodeURIComponent(orgClean)}" target="_blank" rel="noopener" class="btn btn-sm" style="padding:4px 8px;font-size:11px" onclick="event.stopPropagation()">🔵 사람인</a>
+                <a href="https://www.jobplanet.co.kr/search?query=${encodeURIComponent(orgClean)}" target="_blank" rel="noopener" class="btn btn-sm" style="padding:4px 8px;font-size:11px" onclick="event.stopPropagation()">⭐ 리뷰</a>
+                <button type="button" class="btn btn-sm" data-job-ics="${absIdx}" style="padding:4px 8px;font-size:11px">📅</button>
+                <button type="button" class="btn btn-sm" data-job-pipe="${absIdx}" style="padding:4px 8px;font-size:11px;margin-left:auto">+CRM</button>
+              </div>
+            </div>`;
+          }).join('') || '<div style="text-align:center;padding:24px;color:var(--muted);font-size:13px">조건에 맞는 채용·일자리 정보가 없습니다.</div>')}
+      </div>
+
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-top:12px">
         <span style="font-size:12px;color:var(--muted)">페이지 ${S.jobPage} / ${fmt(maxPage)} (필터 ${fmt(filtered.length)}건 · 로드 ${fmt(S.jobItems.length)} / 전체 ${fmt(S.jobTotal)}건)</span>
         <div style="display:flex;gap:6px;flex-wrap:wrap">
@@ -15713,13 +15800,20 @@ function renderJobsTab() {
   $('btnJobReset')?.addEventListener('click', resetJob);
   $('btnJobSheetReset')?.addEventListener('click', resetJob);
   $('btnJobWatchModal')?.addEventListener('click', openWatchAlertModal);
-  $('btnJobRefresh')?.addEventListener('click', fetchJobsLive);
+  $('btnJobLoadCorp')?.addEventListener('click', () => {
+    toast('🏢 12만 기업분석 매출·연봉 매칭 불러오는 중…');
+    ensureCorpLoaded().then(() => { if (S.tab === 'jobs') renderJobsTab(); toast('✓ 채용공고 매출·추정연봉 매칭 완료!'); }).catch((e) => toast(`기업 DB 로드 실패: ${e.message}`));
+  });
+  $('btnJobRetry')?.addEventListener('click', () => fetchJobsLive({ append: false }));
+  $('btnJobRefresh')?.addEventListener('click', () => fetchJobsLive({ append: false }));
   $('mainStage').querySelectorAll('[data-job-sub]').forEach((b) => {
     b.addEventListener('click', () => {
+      const prevSub = S.jobSub;
       S.jobSub = b.dataset.jobSub;
       S.jobCoType = ''; S.jobEmpType = ''; S.jobUrgent = ''; S.jobOnlyMarked = false; S.jobPage = 1;
+      if (prevSub === 'jobdict' && S.jobSub !== 'jobdict') S.jobQ = '';
       if (S.jobSub === 'jobdict' && !S.jobQ) S.jobQ = '개발';
-      fetchJobsLive();
+      fetchJobsLive({ append: false });
     });
   });
   let jobT = null;
@@ -15782,10 +15876,10 @@ function renderJobsTab() {
     }).join('\n');
     navigator.clipboard?.writeText(txt).then(() => toast(`📋 관심·지원 공고 ${markedList.length}건 요약이 복사되었습니다!`)).catch(() => toast('복사 실패'));
   });
-  $('mainStage').querySelectorAll('tr[data-job-open]').forEach((tr) => {
-    tr.addEventListener('click', (e) => {
+  $('mainStage').querySelectorAll('[data-job-open]').forEach((el) => {
+    el.addEventListener('click', (e) => {
       if (e.target.closest('button, a')) return;
-      const x = filtered[Number(tr.dataset.jobOpen)];
+      const x = filtered[Number(el.dataset.jobOpen)];
       if (x) openJobDrawer(x);
     });
   });

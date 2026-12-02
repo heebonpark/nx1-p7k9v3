@@ -13687,6 +13687,82 @@ async function fetchAptTradeLive() {
   }
 }
 
+function renderAptTrendPanelHtml(filtered) {
+  if (!filtered || filtered.length < 2) return '';
+  // 1) Group by dealDate (latest up to 14 distinct dates, chronological)
+  const byDate = new Map();
+  const byApt = new Map();
+  for (const x of filtered) {
+    const dt = String(x.dealDate || '').slice(5, 10); // MM-DD
+    if (dt) {
+      if (!byDate.has(x.dealDate)) byDate.set(x.dealDate, { lbl: dt, sum: 0, pySum: 0, cnt: 0 });
+      const d = byDate.get(x.dealDate);
+      d.sum += x.amtEok; d.pySum += x.pyPriceMan; d.cnt++;
+    }
+    const nm = x.aptNm || '-';
+    if (!byApt.has(nm)) byApt.set(nm, { nm, cnt: 0, maxEok: 0, sumEok: 0 });
+    const a = byApt.get(nm);
+    a.cnt++; a.sumEok += x.amtEok; if (x.amtEok > a.maxEok) a.maxEok = x.amtEok;
+  }
+  const series = Array.from(byDate.entries())
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .slice(-14)
+    .map(([, v]) => ({ lbl: v.lbl, avg: +(v.sum / v.cnt).toFixed(2), cnt: v.cnt }));
+  const topApts = Array.from(byApt.values())
+    .sort((a, b) => (b.cnt - a.cnt) || (b.maxEok - a.maxEok))
+    .slice(0, 5);
+  const maxCnt = Math.max(1, ...topApts.map((a) => a.cnt));
+
+  let svgHtml = '';
+  if (series.length >= 2) {
+    const W = 420, H = 108, padL = 34, padR = 12, padT = 14, padB = 22;
+    const vals = series.map((s) => s.avg);
+    const minV = Math.min(...vals), maxV = Math.max(...vals);
+    const span = Math.max(0.5, maxV - minV);
+    const pts = series.map((s, i) => {
+      const x = padL + (i / Math.max(1, series.length - 1)) * (W - padL - padR);
+      const y = padT + (1 - (s.avg - minV) / span) * (H - padT - padB);
+      return { x: +x.toFixed(1), y: +y.toFixed(1), ...s };
+    });
+    const linePath = pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x},${p.y}`).join(' ');
+    const areaPath = `${linePath} L${pts[pts.length - 1].x},${H - padB} L${pts[0].x},${H - padB} Z`;
+    svgHtml = `
+      <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:112px;display:block">
+        <defs><linearGradient id="aptGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#ec4899" stop-opacity="0.28"/><stop offset="100%" stop-color="#ec4899" stop-opacity="0.02"/></linearGradient></defs>
+        <line x1="${padL}" y1="${padT}" x2="${W - padR}" y2="${padT}" stroke="var(--border)" stroke-dasharray="3 3"/>
+        <line x1="${padL}" y1="${H - padB}" x2="${W - padR}" y2="${H - padB}" stroke="var(--border)"/>
+        <text x="2" y="${padT + 4}" font-size="9.5" fill="var(--muted)">${maxV.toFixed(1)}억</text>
+        <text x="2" y="${H - padB}" font-size="9.5" fill="var(--muted)">${minV.toFixed(1)}억</text>
+        <path d="${areaPath}" fill="url(#aptGrad)"/>
+        <path d="${linePath}" fill="none" stroke="#ec4899" stroke-width="2.2" stroke-linejoin="round"/>
+        ${pts.map((p, i) => `
+          <circle cx="${p.x}" cy="${p.y}" r="3.2" fill="#ec4899" stroke="#fff" stroke-width="1.2"><title>${p.lbl}: 평균 ${p.avg}억 (${p.cnt}건)</title></circle>
+          ${(i === 0 || i === pts.length - 1 || i === Math.floor(pts.length / 2)) ? `<text x="${p.x}" y="${H - 6}" text-anchor="middle" font-size="9.5" fill="var(--muted)">${p.lbl}</text>` : ''}
+        `).join('')}
+      </svg>`;
+  }
+
+  return `
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px;margin-bottom:10px">
+      <div class="domain-box" style="padding:9px 11px">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px">
+          <span style="font-size:11.5px;font-weight:800">📈 일자별 평균 거래가 추이 (최근 ${series.length}일)</span>
+          <span style="font-size:10.5px;color:var(--muted)">단위: 억원</span>
+        </div>
+        ${svgHtml || '<div style="font-size:11.5px;color:var(--muted);padding:18px 0;text-align:center">일자 2일 이상일 때 추이 차트 표시</div>'}
+      </div>
+      <div class="domain-box" style="padding:9px 11px">
+        <div style="font-size:11.5px;font-weight:800;margin-bottom:6px">🏆 거래량 TOP 5 단지 (클릭 시 단지 필터)</div>
+        ${topApts.map((a) => `
+          <div class="bar-row" data-apt-quick="${esc(a.nm)}" style="cursor:pointer;margin:4px 0" title="클릭하여 ${esc(a.nm)} 거래만 보기">
+            <span style="min-width:105px;max-width:125px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:700;font-size:11.5px">${esc(a.nm)}</span>
+            <div class="bar-track"><div class="bar-fill" style="width:${Math.round((a.cnt / maxCnt) * 100)}%;background:linear-gradient(90deg,#ec4899,#f43f5e)"></div></div>
+            <span style="white-space:nowrap;font-size:11px;font-weight:800;color:#e11d48">${a.cnt}건 <span style="color:var(--muted);font-weight:600">(최고 ${a.maxEok}억)</span></span>
+          </div>`).join('')}
+      </div>
+    </div>`;
+}
+
 function renderAptTradeTab() {
   const yms = getRecentDealYms(12);
   if (!S.aptYm) S.aptYm = yms[0];
@@ -13757,6 +13833,8 @@ function renderAptTradeTab() {
         <div class="domain-box" style="padding:8px 10px"><div style="font-size:11px;color:var(--muted)">최고가 거래</div><b style="font-size:14px;color:#4f46e5">${maxItem ? `${maxItem.amtEok}억` : '-'}</b><div style="font-size:10.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${maxItem ? esc(maxItem.aptNm) : ''}</div></div>
         <div class="domain-box" style="padding:8px 10px"><div style="font-size:11px;color:var(--muted)">평균 평당가 (전용)</div><b style="font-size:15px;color:#059669">${avgPyMan ? `${fmt(avgPyMan)}만/평` : '-'}</b></div>
       </div>
+
+      ${!S.aptLoading ? renderAptTrendPanelHtml(filtered) : ''}
 
       <div class="nx-filter-bar">
         <select id="fAptSido" class="select" style="width:auto;min-width:115px">
@@ -13861,7 +13939,11 @@ function renderAptTradeTab() {
                   <td style="white-space:nowrap"><b style="color:#e11d48;font-size:13.5px">${x.amtEok}억</b> <span style="font-size:11px;color:var(--muted)">(${fmt(x.amtMan)}만)</span><div style="font-size:10.5px;color:#059669">평당 ${fmt(x.pyPriceMan)}만</div></td>
                   <td style="white-space:nowrap"><b>${x.areaM2}㎡</b> (${x.pyeong}평)<div style="font-size:11px;color:var(--muted)">${x.floor}층</div></td>
                   <td style="white-space:nowrap">${x.buildYear || '-'}년<div style="font-size:10.5px;color:var(--muted)">${esc(x.dealingGbn)}${x.buyerGbn && x.buyerGbn !== '-' ? ` · 매수:${esc(x.buyerGbn)}` : ''}</div></td>
-                  <td style="white-space:nowrap"><button type="button" class="btn btn-sm" data-apt-pipe="${(S.aptPage - 1) * perPage + idx}">+CRM</button></td>
+                  <td style="white-space:nowrap">
+                    <a class="btn btn-sm" style="padding:3px 6px;font-size:11px" href="https://new.land.naver.com/search?sk=${encodeURIComponent(`${curSggName} ${x.aptNm}`)}" target="_blank" rel="noopener" title="네이버부동산 시세·매물 보기" onclick="event.stopPropagation()">🏠네이버</a>
+                    <a class="btn btn-sm" style="padding:3px 6px;font-size:11px" href="https://hogangnono.com/search?q=${encodeURIComponent(`${curSggName} ${x.aptNm}`)}" target="_blank" rel="noopener" title="호갱노노 실거래·학군 보기" onclick="event.stopPropagation()">📊호갱</a>
+                    <button type="button" class="btn btn-sm" style="padding:3px 6px;font-size:11px" data-apt-pipe="${(S.aptPage - 1) * perPage + idx}">+CRM</button>
+                  </td>
                 </tr>`).join('') || '<tr><td colspan="6" style="text-align:center;padding:24px;color:var(--muted)">조건에 맞는 아파트 실거래 내역이 없습니다.</td></tr>')}
           </tbody>
         </table>
@@ -13926,6 +14008,13 @@ function renderAptTradeTab() {
     );
     toast(`📥 아파트 실거래가 ${fmt(filtered.length)}건 CSV 다운로드 완료!`);
   });
+  $('mainStage').querySelectorAll('[data-apt-quick]').forEach((el) => {
+    el.addEventListener('click', () => {
+      S.aptQ = S.aptQ === el.dataset.aptQuick ? '' : el.dataset.aptQuick;
+      S.aptPage = 1;
+      renderAptTradeTab();
+    });
+  });
   $('mainStage').querySelectorAll('[data-apt-pipe]').forEach((b) => {
     b.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -13951,6 +14040,8 @@ function renderAptTradeTab() {
           </div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">
             ${x.pnu ? `<button id="dwAptBldg" type="button" class="btn btn-primary btn-sm">🏗️ 국토부 건축물대장 실시간 조회</button>` : ''}
+            <a class="btn btn-sm" href="https://new.land.naver.com/search?sk=${encodeURIComponent(`${curSggName} ${x.aptNm}`)}" target="_blank" rel="noopener">🏠 네이버부동산 ↗</a>
+            <a class="btn btn-sm" href="https://hogangnono.com/search?q=${encodeURIComponent(`${curSggName} ${x.aptNm}`)}" target="_blank" rel="noopener">📊 호갱노노 ↗</a>
             <a class="btn btn-sm" href="https://map.naver.com/p/search/${encodeURIComponent(`${curSggName} ${x.umdNm} ${x.aptNm}`)}" target="_blank" rel="noopener">🟢 네이버지도 ↗</a>
           </div>
           <div id="aptBldgLiveBox"></div>
@@ -13981,17 +14072,18 @@ function renderAptTradeTab() {
 // =========================================================================
 // TAB 8: 💼 채용 · 일자리 PRO (고용24 3종 + 공공·지방공기업 2종 상세조건 조회)
 // =========================================================================
-async function fetchJobsLive() {
+async function fetchJobsLive({ append = false } = {}) {
   if (S.jobLoading) return;
   S.jobLoading = true;
-  if (S.tab === 'jobs') renderJobsTab();
   const { dataGoEnc, w24Wanted, w24Job, w24Pgm } = getApiKeys();
   const sub = S.jobSub;
+  const targetPage = (append && sub === 'work24') ? ((S.jobApiPage || 1) + 1) : 1;
+  if (!append && S.tab === 'jobs') renderJobsTab();
   try {
     let items = [];
     let total = 0;
     if (sub === 'work24') {
-      const xml = await fetch(`https://www.work24.go.kr/cm/openApi/call/wk/callOpenApiSvcInfo210L21.do?authKey=${encodeURIComponent(w24Wanted)}&callTp=L&returnType=XML&startPage=1&display=100`).then((r) => r.text());
+      const xml = await fetch(`https://www.work24.go.kr/cm/openApi/call/wk/callOpenApiSvcInfo210L21.do?authKey=${encodeURIComponent(w24Wanted)}&callTp=L&returnType=XML&startPage=${targetPage}&display=100`).then((r) => r.text());
       total = Number(xml.match(/<total>([^<]+)<\/total>/)?.[1] || 0);
       const todayIso = getTodayKstIso();
       items = parseXmlNodes(xml, 'dhsOpenEmpInfo').map((n) => {
@@ -14057,10 +14149,19 @@ async function fetchJobsLive() {
         url: 'https://www.work24.go.kr',
       }));
     }
-    S.jobItems = items;
-    S.jobTotal = total || items.length;
+    if (append && sub === 'work24') {
+      const seen = new Set(S.jobItems.map((x) => `${x.org}|${x.title}|${x.endDate}`));
+      const fresh = items.filter((x) => !seen.has(`${x.org}|${x.title}|${x.endDate}`));
+      S.jobItems = [...S.jobItems, ...fresh];
+      S.jobApiPage = targetPage;
+      toast(`➕ 공채속보 ${fresh.length}건 추가 로드 완료 (총 ${fmt(S.jobItems.length)} / ${fmt(total || S.jobItems.length)}건)`);
+    } else {
+      S.jobItems = items;
+      S.jobApiPage = 1;
+      S.jobPage = 1;
+    }
+    S.jobTotal = total || S.jobItems.length;
     S.jobLoadedSub = sub;
-    S.jobPage = 1;
   } catch (e) {
     toast(`채용정보 조회 오류: ${e.message}`);
   } finally {
@@ -14071,6 +14172,109 @@ async function fetchJobsLive() {
 
 function saveJobMarks() {
   try { localStorage.setItem(tStorageKey('nx1_job_marks_v1'), JSON.stringify(S.jobMarks || {})); } catch {}
+}
+
+function getJobNotes() {
+  if (!S.jobNotes) {
+    try { S.jobNotes = JSON.parse(localStorage.getItem(tStorageKey('nx1_job_notes_v1')) || '{}'); } catch { S.jobNotes = {}; }
+  }
+  return S.jobNotes;
+}
+
+function saveJobNotes() {
+  try { localStorage.setItem(tStorageKey('nx1_job_notes_v1'), JSON.stringify(S.jobNotes || {})); } catch {}
+}
+
+function openJobDrawer(x) {
+  const jk = `${x.src}|${x.org}|${x.title}`;
+  const notes = getJobNotes();
+  const curNote = notes[jk] || '';
+  const curMark = S.jobMarks[jk] || '';
+  const orgClean = String(x.org || '').replace(/\(주\)|㈜|주식회사/g, '').trim();
+  const ddayTxt = x.dday !== null ? (x.dday < 0 ? '마감' : (x.dday === 0 ? 'D-Day (오늘 마감!)' : `D-${x.dday}`)) : '상시·미정';
+
+  openDrawer({
+    title: `${x.org}`,
+    sub: `${x.coType} · ${x.src} · ${x.empType}`,
+    body: `
+      <div class="domain-box" style="margin-bottom:12px">
+        <div style="font-size:14px;font-weight:800;margin-bottom:8px;line-height:1.45">${esc(x.title)}</div>
+        <div class="domain-stat-row"><span>기업규모 / 출처</span><b>${esc(x.coType)} (${esc(x.src)})</b></div>
+        <div class="domain-stat-row"><span>고용형태 / 대상</span><b>${esc(x.empType || '-')}</b></div>
+        <div class="domain-stat-row"><span>접수기간 / 마감</span><b>${esc(x.startDate ? `${x.startDate} ~ ` : '')}${esc(x.endDate || '-')} <span class="tag ${x.dday !== null && x.dday <= 7 ? 'tag-re' : 'tag-sbiz'}" style="margin-left:4px">${esc(ddayTxt)}</span></b></div>
+      </div>
+
+      <div class="domain-box" style="margin-bottom:12px">
+        <div style="font-size:12px;font-weight:800;margin-bottom:6px">📝 취준생 지원 체크 & 개인 메모 (브라우저 자동 저장)</div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px">
+          <button type="button" class="btn btn-sm ${curMark === '' ? 'btn-primary' : ''}" data-dw-jmark="">☆ 미체크</button>
+          <button type="button" class="btn btn-sm ${curMark === 'star' ? 'btn-amber' : ''}" data-dw-jmark="star">⭐ 관심 공고</button>
+          <button type="button" class="btn btn-sm ${curMark === 'applied' ? 'btn-emerald' : ''}" data-dw-jmark="applied">📝 지원 완료</button>
+        </div>
+        <textarea id="dwJobNote" class="input" rows="3" style="width:100%;font-size:12px;resize:vertical" placeholder="예: 서류 마감 18:00 / 자소서 3문항(지원동기·직무역량·입사후포부) / 희망연봉 4,500만">${esc(curNote)}</textarea>
+        <div style="display:flex;justify-content:flex-end;margin-top:6px">
+          <button id="dwJobNoteSave" type="button" class="btn btn-primary btn-sm">💾 메모 저장</button>
+        </div>
+      </div>
+
+      <div class="domain-box">
+        <div style="font-size:12px;font-weight:800;margin-bottom:7px">🌐 원클릭 기업검증 · 자소서 · 채용포털 연동</div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <a class="btn btn-primary btn-sm" href="${esc(x.url)}" target="_blank" rel="noopener">📄 공고 원문 보기 ↗</a>
+          <button id="dwJobCorp" type="button" class="btn btn-sm">🏢 12만 기업분석(매출·연금)</button>
+          <a class="btn btn-sm" href="https://www.saramin.co.kr/zf_user/search?searchword=${encodeURIComponent(orgClean)}" target="_blank" rel="noopener">🔵 사람인 ↗</a>
+          <a class="btn btn-sm" href="https://search.incruit.com/list/search.asp?col=job&kw=${encodeURIComponent(orgClean)}" target="_blank" rel="noopener">🟠 인크루트 ↗</a>
+          <a class="btn btn-sm" href="https://www.jobplanet.co.kr/search?query=${encodeURIComponent(orgClean)}" target="_blank" rel="noopener">⭐ 잡플래닛 리뷰 ↗</a>
+          <a class="btn btn-sm" href="https://linkareer.com/search?q=${encodeURIComponent(orgClean)}" target="_blank" rel="noopener">📝 링커리어 자소서 ↗</a>
+          <button id="dwJobIcs" type="button" class="btn btn-sm">📅 마감 캘린더(.ics)</button>
+        </div>
+      </div>
+    `,
+    foot: `
+      <button id="dwJobCopy" class="btn btn-amber btn-sm" type="button">📋 카톡 요약 복사</button>
+      <button id="dwJobPipe" class="btn btn-primary btn-sm" type="button" style="margin-left:auto">💼 파이프라인 담기</button>
+    `,
+    onMount: () => {
+      $('drawerBody')?.querySelectorAll('[data-dw-jmark]').forEach((b) => {
+        b.addEventListener('click', () => {
+          const val = b.dataset.dwJmark;
+          if (val) S.jobMarks[jk] = val;
+          else delete S.jobMarks[jk];
+          saveJobMarks();
+          toast(val === 'star' ? '⭐ 관심 공고 체크!' : (val === 'applied' ? '📝 지원 완료 체크!' : '체크 해제'));
+          if (S.tab === 'jobs') renderJobsTab();
+          openJobDrawer(x);
+        });
+      });
+      $('dwJobNoteSave')?.addEventListener('click', () => {
+        const txt = ($('dwJobNote')?.value || '').trim();
+        const ns = getJobNotes();
+        if (txt) ns[jk] = txt;
+        else delete ns[jk];
+        saveJobNotes();
+        toast('💾 취준생 지원 메모가 저장되었습니다!');
+        if (S.tab === 'jobs') renderJobsTab();
+      });
+      $('dwJobCorp')?.addEventListener('click', () => {
+        closeDrawer();
+        S.corpQ = orgClean;
+        S.corpPage = 1;
+        switchTab('corp');
+      });
+      $('dwJobIcs')?.addEventListener('click', () => {
+        downloadJobIcs(x);
+        toast(`📅 [${x.org}] 마감일 캘린더(.ics) 저장 완료!`);
+      });
+      $('dwJobCopy')?.addEventListener('click', () => {
+        const noteStr = getJobNotes()[jk] ? `\n• 메모: ${getJobNotes()[jk]}` : '';
+        const msg = `[채용공고 요약] ${x.org} (${x.coType})\n• 공고: ${x.title}\n• 유형: ${x.empType} | 마감: ${x.endDate || '-'} (${ddayTxt})${noteStr}\n• 링크: ${x.url}`;
+        navigator.clipboard?.writeText(msg).then(() => toast('📋 카톡 공유용 채용 요약이 복사되었습니다!')).catch(() => toast('복사 실패'));
+      });
+      $('dwJobPipe')?.addEventListener('click', () => {
+        addToPipeline({ id: `job:${x.org}:${x.title.slice(0, 20)}`, domain: 'corp', title: `${x.org} — ${x.title}`, sub: `${x.coType} · ${x.empType} · 마감 ${x.endDate || '-'}`, region: x.src, valueMan: 0 });
+      });
+    },
+  });
 }
 
 function getJobPortals(keyword = '') {
@@ -14161,6 +14365,7 @@ function renderJobsTab() {
         </div>
         <div style="display:flex;gap:5px;flex-wrap:wrap">
           <button id="btnJobRefresh" class="btn btn-primary btn-sm" type="button" ${S.jobLoading ? 'disabled' : ''}>${S.jobLoading ? '⏳ 조회 중…' : '🔄 실시간 갱신'}</button>
+          <button id="btnJobCopyMarked" class="btn btn-amber btn-sm" type="button">📋 관심요약 (${markedCnt})</button>
           <button id="btnJobCsv" class="btn btn-emerald btn-sm" type="button">📥 CSV (${fmt(filtered.length)})</button>
           <button id="btnJobReset" class="btn btn-sm" type="button">초기화</button>
         </div>
@@ -14280,13 +14485,15 @@ function renderJobsTab() {
                 const jk = jobKeyOf(x);
                 const mk = S.jobMarks[jk] || '';
                 const mm = markMeta[mk] || markMeta[''];
+                const jNote = getJobNotes()[jk] || '';
                 const orgClean = String(x.org || '').replace(/\(주\)|㈜|주식회사/g, '').trim();
                 return `
-                <tr>
+                <tr data-job-open="${absIdx}" style="cursor:pointer" title="클릭하여 상세 드로어 · 지원 메모 열기">
                   <td style="white-space:nowrap"><span class="tag tag-corp">${esc(x.coType)}</span><div style="font-size:10.5px;color:var(--muted);margin-top:2px">${esc(x.src)}</div></td>
                   <td>
                     <div style="font-size:11.5px;font-weight:800;color:#2563eb">${esc(x.org)}</div>
-                    <a href="${esc(x.url)}" target="_blank" rel="noopener" style="font-weight:800;color:var(--text);text-decoration:none">${esc(x.title)} ↗</a>
+                    <div style="font-weight:800;color:var(--text)">${esc(x.title)} <a href="${esc(x.url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()" style="font-size:11px;color:#0284c7;text-decoration:none" title="공고 원문 새 탭 열기">↗</a></div>
+                    ${jNote ? `<div style="font-size:11px;color:#b45309;margin-top:2px">📝 ${esc(jNote.slice(0, 60))}${jNote.length > 60 ? '…' : ''}</div>` : ''}
                   </td>
                   <td style="white-space:nowrap;font-size:11.5px">${esc(x.empType)}</td>
                   <td style="white-space:nowrap;font-size:11.5px">
@@ -14307,9 +14514,10 @@ function renderJobsTab() {
         </table>
       </div>
 
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-top:12px">
-        <span style="font-size:12px;color:var(--muted)">페이지 ${S.jobPage} / ${fmt(maxPage)} (총 ${fmt(filtered.length)}건)</span>
-        <div style="display:flex;gap:6px">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-top:12px">
+        <span style="font-size:12px;color:var(--muted)">페이지 ${S.jobPage} / ${fmt(maxPage)} (필터 ${fmt(filtered.length)}건 · 로드 ${fmt(S.jobItems.length)} / 전체 ${fmt(S.jobTotal)}건)</span>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          ${S.jobSub === 'work24' && S.jobItems.length < S.jobTotal ? `<button id="btnJobLoadMore" type="button" class="btn btn-primary btn-sm" ${S.jobLoading ? 'disabled' : ''}>➕ 다음 100건 더 불러오기 (${fmt(S.jobItems.length)}/${fmt(S.jobTotal)})</button>` : ''}
           <button id="jobPrev" class="btn btn-sm" ${S.jobPage <= 1 ? 'disabled' : ''}>← 이전</button>
           <button id="jobNext" class="btn btn-sm" ${S.jobPage >= maxPage ? 'disabled' : ''}>다음 →</button>
         </div>
@@ -14381,11 +14589,32 @@ function renderJobsTab() {
   $('fJobSort')?.addEventListener('change', (e) => { S.jobSort = e.target.value; S.jobPage = 1; renderJobsTab(); });
   $('jobPrev')?.addEventListener('click', () => { if (S.jobPage > 1) { S.jobPage--; renderJobsTab(); } });
   $('jobNext')?.addEventListener('click', () => { if (S.jobPage < maxPage) { S.jobPage++; renderJobsTab(); } });
+  $('btnJobLoadMore')?.addEventListener('click', () => fetchJobsLive({ append: true }));
+  $('btnJobCopyMarked')?.addEventListener('click', () => {
+    const notes = getJobNotes();
+    const markedList = S.jobItems.filter((x) => Boolean(S.jobMarks[jobKeyOf(x)]));
+    if (!markedList.length) { toast('⭐ 먼저 관심 또는 지원완료 공고를 1건 이상 체크해 주세요.'); return; }
+    const txt = `[넥서스원 내 관심·지원 채용공고 (${markedList.length}건)]\n` + markedList.map((x, i) => {
+      const jk = jobKeyOf(x);
+      const st = S.jobMarks[jk] === 'applied' ? '📝지원완료' : '⭐관심';
+      const nt = notes[jk] ? ` | 메모: ${notes[jk]}` : '';
+      return `${i + 1}. [${st}] ${x.org} — ${x.title} (마감 ${x.endDate || '-'}${nt})\n   ${x.url}`;
+    }).join('\n');
+    navigator.clipboard?.writeText(txt).then(() => toast(`📋 관심·지원 공고 ${markedList.length}건 요약이 복사되었습니다!`)).catch(() => toast('복사 실패'));
+  });
+  $('mainStage').querySelectorAll('tr[data-job-open]').forEach((tr) => {
+    tr.addEventListener('click', (e) => {
+      if (e.target.closest('button, a')) return;
+      const x = filtered[Number(tr.dataset.jobOpen)];
+      if (x) openJobDrawer(x);
+    });
+  });
   $('btnJobCsv')?.addEventListener('click', () => {
+    const notes = getJobNotes();
     downloadCsv(
       `채용일자리_${S.jobSub}_${getTodayKstIso()}.csv`,
-      ['출처', '기업규모', '기업/기관명', '채용제목', '유형', '시작일', '마감일', '지원상태', '링크'],
-      filtered.map((x) => [x.src, x.coType, x.org, x.title, x.empType, x.startDate, x.endDate, S.jobMarks[jobKeyOf(x)] || '', x.url])
+      ['출처', '기업규모', '기업/기관명', '채용제목', '유형', '시작일', '마감일', '지원상태', '메모', '링크'],
+      filtered.map((x) => [x.src, x.coType, x.org, x.title, x.empType, x.startDate, x.endDate, S.jobMarks[jobKeyOf(x)] || '', notes[jobKeyOf(x)] || '', x.url])
     );
     toast(`📥 채용·일자리 ${fmt(filtered.length)}건 CSV 다운로드 완료!`);
   });
@@ -14438,11 +14667,11 @@ function renderHubTab() {
     <div class="card" style="margin-bottom:16px">
       <div class="card-head">
         <div>
-          <h2 class="card-title">🩺 통합 20종 공공·GIS·고용24·건축·공장 API 실시간 연결 진단</h2>
-          <p class="card-sub">암호화 볼트 내장 키 자동 적용 · 공공데이터: <span class="mono">${esc(maskKey(dataGoRaw))}</span> · 브이월드: <span class="mono">${esc(maskKey(vworld))}</span> · 고용24 3종 연결됨</p>
+          <h2 class="card-title">🩺 통합 21종 공공·GIS·고용24·건축·공장·실거래 API 실시간 연결 진단</h2>
+          <p class="card-sub">암호화 볼트 내장 키 자동 적용 · 공공데이터: <span class="mono">${esc(maskKey(dataGoRaw))}</span> · 브이월드: <span class="mono">${esc(maskKey(vworld))}</span> · 고용24 3종 + 국토부 RTMS 연결됨</p>
         </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap">
-          <button id="btnRunDiag10" class="btn btn-primary btn-sm" type="button">🩺 20종 진단 실행</button>
+          <button id="btnRunDiag10" class="btn btn-primary btn-sm" type="button">🩺 21종 진단 실행</button>
           <button id="btnHubDiagToggle" class="btn btn-sm" type="button">${S.hubDiagOpen ? '접기 ▴' : '펼치기 ▾'}</button>
         </div>
       </div>

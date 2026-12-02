@@ -14553,17 +14553,49 @@ function enrichAptSignals(items) {
   }
 }
 
+function vworldJsonp(url, timeoutMs = 5500) {
+  return new Promise((resolve) => {
+    const cb = `_vwCb_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+    const sc = document.createElement('script');
+    const timer = setTimeout(() => { cleanup(); resolve(null); }, timeoutMs);
+    function cleanup() {
+      clearTimeout(timer);
+      try { delete window[cb]; } catch {}
+      sc.remove();
+    }
+    window[cb] = (data) => { cleanup(); resolve(data); };
+    sc.onerror = () => { cleanup(); resolve(null); };
+    sc.src = `${url}&callback=${cb}`;
+    document.head.appendChild(sc);
+  });
+}
+
+async function geocodeAptVworld(addr, aptNm, vworldKey) {
+  if (!vworldKey) return null;
+  const d1 = await vworldJsonp(`https://api.vworld.kr/req/address?service=address&request=getcoord&version=2.0&crs=epsg:4326&address=${encodeURIComponent(addr)}&refine=true&simple=true&format=json&type=parcel&key=${encodeURIComponent(vworldKey)}`);
+  const p1 = d1?.response?.result?.point;
+  if (p1?.x && p1?.y) return [Number(p1.y), Number(p1.x)];
+  const d2 = await vworldJsonp(`https://api.vworld.kr/req/search?service=search&request=search&version=2.0&crs=EPSG:4326&size=1&query=${encodeURIComponent(`${addr.split(' ').slice(0, 3).join(' ')} ${aptNm}`)}&type=place&format=json&key=${encodeURIComponent(vworldKey)}`);
+  const p2 = d2?.response?.result?.items?.[0]?.point;
+  if (p2?.x && p2?.y) return [Number(p2.y), Number(p2.x)];
+  return null;
+}
+
 async function renderAptPricePinMap(filtered, sidoName, sggName) {
   const box = $('aptLeafletMap');
   if (!box || typeof L === 'undefined') return;
   if (S.aptLeafletMap) S.aptLeafletMap = safeDestroyLeafletMap(S.aptLeafletMap);
   const { vworld } = getApiKeys();
-  const map = L.map(box, { zoomControl: true }).setView([37.5172, 127.0473], 13);
+  const sggClean = sggName.split('(')[0].trim();
+  const matchReg = (S.fusion?.regions || []).find((r) => r.name === sggClean || sggClean.includes(r.name));
+  const initCenter = matchReg ? regionCentroidLatLon(matchReg.rid) : [37.5172, 127.0473];
+  const map = L.map(box, { zoomControl: true }).setView(initCenter, 13);
   S.aptLeafletMap = map;
-  const tileUrl = vworld
-    ? `https://api.vworld.kr/req/wmts/1.0.0/${vworld}/Base/{z}/{y}/{x}.png`
-    : 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png';
-  L.tileLayer(tileUrl, { maxZoom: 19, attribution: '© VWorld' }).addTo(map);
+  L.tileLayer('https://xdworld.vworld.kr/2d/Base/service/{z}/{x}/{y}.png', {
+    maxZoom: 19,
+    attribution: '© VWorld',
+  }).addTo(map);
+  setTimeout(() => { if (S.aptLeafletMap === map) map.invalidateSize(); }, 100);
   if (!S.aptGeoCache) S.aptGeoCache = new Map();
 
   // Deduplicate top 16 complexes to plot cleanly
@@ -14579,22 +14611,20 @@ async function renderAptPricePinMap(filtered, sidoName, sggName) {
 
   const pts = [];
   await Promise.all(uniq.map(async ({ idx, x }) => {
-    const qAddr = `${sidoName} ${sggName.split('(')[0]} ${x.umdNm} ${x.jibun}`.trim();
+    const qAddr = `${sidoName} ${sggClean} ${x.umdNm} ${x.jibun}`.trim();
     let coord = S.aptGeoCache.get(qAddr);
-    if (!coord && vworld) {
-      try {
-        const res = await vworldGeocode(qAddr);
-        if (res?.lat && res?.lon) { coord = [res.lat, res.lon]; S.aptGeoCache.set(qAddr, coord); }
-      } catch {}
+    if (!coord) {
+      coord = await geocodeAptVworld(qAddr, x.aptNm, vworld);
+      if (coord) S.aptGeoCache.set(qAddr, coord);
     }
     if (!coord || S.aptLeafletMap !== map) return;
     pts.push(coord);
     const pinBg = x._sig === 'high' ? '#dc2626' : (x._sig === 'dip' ? '#0284c7' : '#db2777');
     const icon = L.divIcon({
       className: '',
-      html: `<div style="background:${pinBg};color:#fff;font-weight:800;font-size:11px;padding:3px 7px;border-radius:999px;white-space:nowrap;border:2px solid #fff;box-shadow:0 2px 8px rgba(0,0,0,.35)">${x.amtEok}억 <span style="font-weight:600;opacity:.92">${esc(x.aptNm.slice(0, 6))}</span></div>`,
-      iconSize: [90, 24],
-      iconAnchor: [45, 12],
+      html: `<div class="nx-apt-pin" style="background:${pinBg};color:#fff;font-weight:800;font-size:11px;padding:3px 7px;border-radius:999px;white-space:nowrap;border:2px solid #fff;box-shadow:0 2px 8px rgba(0,0,0,.35)">${x.amtEok}억 <span style="font-weight:600;opacity:.92">${esc(x.aptNm.slice(0, 6))}</span></div>`,
+      iconSize: [96, 24],
+      iconAnchor: [48, 12],
     });
     L.marker(coord, { icon })
       .addTo(map)

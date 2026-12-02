@@ -3836,6 +3836,13 @@ const S = {
   corpFilterOpen: window.innerWidth > 820,
   // Bid filters & v8~v15 Early-Detection Radar GIS Map + Practical Suite state
   bidSub: 'map', bidQ: '', bidStage: '', bidField: '', bidUrgency: '', bidBudgetMin: 0, bidSd: '', bidPage: 1,
+  onbid: {
+    sdnm: '서울특별시', sggnm: '강남구', q: '', page: 1, pageSize: 30,
+    totalAll: 0, totalFiltered: 0, addrItems: [],
+    usgCodes: [], usgTop: '10000',
+    loading: false, loaded: false, snapInfo: '',
+    cltrMngNo: '', pbctCdtnNo: '', dtlLoading: false, dtlData: null, dtlMsg: '',
+  },
   bidHideCancelled: true, bidMyKwOnly: false, bidMyBizOnly: false,
   bidFilterOpen: window.innerWidth > 820,
   bidMapOptOpen: window.innerWidth > 820,
@@ -4613,6 +4620,10 @@ async function unlockAndBoot(key) {
   if (initTab) {
     S.tab = initTab;
     document.querySelectorAll('[data-tab]').forEach((el) => el.classList.toggle('active', el.dataset.tab === initTab));
+  }
+  const urlSub = new URLSearchParams(location.search).get('sub');
+  if (S.tab === 'bid' && urlSub && ['map', 'opps', 'builders', 'onbid'].includes(urlSub)) {
+    S.bidSub = urlSub;
   }
 
   // Enrich all loaded opportunities with accurate 229-sigungu rid & WGS84 coords
@@ -7540,17 +7551,18 @@ function renderBidTab() {
     <div class="card">
       <div class="card-head">
         <div>
-          <h2 class="card-title">🎯 공동주택 · 관공서 입찰 & 조기포착 레이더 PRO</h2>
-          <p class="card-sub">카톡 알림봇 동일 실시간 소스(나라장터 02 · 사전규격 ao · 청약홈) + 국토부 건축인허가 · K-apt · 건설사 12,198사</p>
+          <h2 class="card-title">🎯 공동주택 · 관공서 입찰 & 캠코 온비드 공매 PRO</h2>
+          <p class="card-sub">카톡 알림봇 동일 실시간 소스(나라장터 02 · 사전규격 ao · 청약홈) + 캠코 차세대 온비드(공매 15,494건 · 422종 코드 · 상세입찰) · K-apt · 건설사 12,198사</p>
         </div>
         <div class="chips nx-swipe-chips">
           <button class="chip ${S.bidSub === 'map' ? 'active' : ''}" data-bid-sub="map">🗺️ 조기포착·입찰 지도 (${fmt(S.opps.length)})</button>
           <button class="chip ${S.bidSub === 'opps' ? 'active' : ''}" data-bid-sub="opps">📋 전체 리스트</button>
+          <button class="chip ${S.bidSub === 'onbid' ? 'active' : ''}" data-bid-sub="onbid">🏛️ 캠코 온비드 공매 (${S.onbid.totalAll ? fmt(S.onbid.totalAll) : '실시간'})</button>
           <button class="chip ${S.bidSub === 'builders' ? 'active' : ''}" data-bid-sub="builders">🏗️ 건설·시설사 (${fmt(S.core.stats.builderCount)}사)</button>
         </div>
       </div>
 
-      ${S.bidSub !== 'builders' ? `
+      ${S.bidSub !== 'builders' && S.bidSub !== 'onbid' ? `
         <div class="bid-sync-bar">
           <span>${syncTxt}</span>
           <div style="display:flex;gap:6px;flex-wrap:wrap">
@@ -7593,6 +7605,7 @@ function renderBidTab() {
 
   if (S.bidSub === 'map') renderBidMapWorkspace();
   else if (S.bidSub === 'opps') renderBidOppsBody();
+  else if (S.bidSub === 'onbid') renderBidOnbidBody();
   else renderBidBuildersBody();
 }
 
@@ -9622,6 +9635,381 @@ function openOppDrawer(o) {
         }
       });
     },
+  });
+}
+
+// ===== v64 한국자산관리공사(캠코) 차세대 온비드 공매 API 엔진 (OnbidCodeSrvc + OnbidCltrBidDtlSrvc2) =====
+const ONBID_SIDO_LIST = [
+  '', '서울특별시', '경기도', '인천광역시', '부산광역시', '대구광역시', '대전광역시', '광주광역시', '울산광역시',
+  '세종특별자치시', '강원특별자치도', '충청북도', '충청남도', '전북특별자치도', '전라남도', '경상북도', '경상남도', '제주특별자치도',
+];
+const ONBID_SIDO_SHORT_TO_FULL = {
+  '서울': '서울특별시', '경기': '경기도', '인천': '인천광역시', '부산': '부산광역시', '대구': '대구광역시',
+  '대전': '대전광역시', '광주': '광주광역시', '울산': '울산광역시', '세종': '세종특별자치시',
+  '강원': '강원특별자치도', '충북': '충청북도', '충남': '충청남도', '전북': '전북특별자치도',
+  '전남': '전라남도', '경북': '경상북도', '경남': '경상남도', '제주': '제주특별자치도',
+};
+
+let _onbidSnapCache = null;
+async function loadOnbidSnapshotFallback() {
+  if (!_onbidSnapCache) {
+    const res = await fetch('data/onbid_live.json', { cache: 'no-store' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    _onbidSnapCache = await res.json();
+  }
+  return _onbidSnapCache;
+}
+
+async function fetchOnbidJsonTimeout(url, timeoutMs = 12000) {
+  const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const t = ac ? setTimeout(() => ac.abort(), timeoutMs) : null;
+  try {
+    const res = await fetch(url, ac ? { signal: ac.signal } : undefined);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return await res.json();
+  } finally {
+    if (t) clearTimeout(t);
+  }
+}
+
+async function fetchOnbidData({ force = false } = {}) {
+  const ob = S.onbid;
+  if (ob.loading) return;
+  ob.loading = true;
+  if (S.tab === 'bid' && S.bidSub === 'onbid') renderBidOnbidBody();
+
+  try {
+    const { dataGoEnc } = getApiKeys();
+    const qs = [`serviceKey=${dataGoEnc}`, `pageNo=${ob.page}`, `numOfRows=${ob.pageSize}`, 'resultType=json'];
+    if (ob.sdnm) qs.push(`sdnm=${encodeURIComponent(ob.sdnm)}`);
+    if (ob.sggnm.trim()) qs.push(`sggnm=${encodeURIComponent(ob.sggnm.trim())}`);
+
+    const reqs = [
+      fetchOnbidJsonTimeout(`https://apis.data.go.kr/B010003/OnbidCodeSrvc/getOnbidDtlAddrInfo?${qs.join('&')}`),
+      (!ob.usgCodes.length || force)
+        ? fetchOnbidJsonTimeout(`https://apis.data.go.kr/B010003/OnbidCodeSrvc/getOnbidUsgCodeInfo?serviceKey=${dataGoEnc}&pageNo=1&numOfRows=500&resultType=json`)
+        : Promise.resolve(null),
+      (!ob.totalAll || force)
+        ? fetchOnbidJsonTimeout(`https://apis.data.go.kr/B010003/OnbidCodeSrvc/getOnbidDtlAddrInfo?serviceKey=${dataGoEnc}&pageNo=1&numOfRows=1&resultType=json`)
+        : Promise.resolve(null),
+    ];
+
+    const [addrRes, usgRes, allRes] = await Promise.all(reqs);
+    const rawItems = addrRes?.body?.items?.item;
+    const arr = Array.isArray(rawItems) ? rawItems : (rawItems ? [rawItems] : []);
+    ob.addrItems = arr;
+    ob.totalFiltered = Number(addrRes?.body?.totalCount || arr.length);
+    if (allRes?.body?.totalCount) ob.totalAll = Number(allRes.body.totalCount);
+    else if (!ob.sdnm && !ob.sggnm.trim()) ob.totalAll = ob.totalFiltered;
+
+    if (usgRes?.body?.items?.item) {
+      const uRaw = usgRes.body.items.item;
+      ob.usgCodes = Array.isArray(uRaw) ? uRaw : [uRaw];
+    }
+    ob.snapInfo = '';
+    ob.loaded = true;
+  } catch (e) {
+    try {
+      const snap = await loadOnbidSnapshotFallback();
+      ob.totalAll = snap.totalAll || ob.totalAll;
+      if (!ob.usgCodes.length && Array.isArray(snap.usgCodes)) ob.usgCodes = snap.usgCodes;
+      const pool = Array.isArray(snap.sampleAddrs) ? snap.sampleAddrs : [];
+      const filtered = pool.filter((x) => (!ob.sdnm || x.sdnm === ob.sdnm) && (!ob.sggnm.trim() || String(x.sggnm || '').includes(ob.sggnm.trim())));
+      ob.addrItems = filtered.slice(0, ob.pageSize);
+      ob.totalFiltered = filtered.length;
+      ob.snapInfo = `⚡ 동일출처 스냅샷 (${snap.updatedAt || '최신'} · 전국 ${fmt(ob.totalAll)}건)`;
+      ob.loaded = true;
+    } catch {
+      toast(`⚠️ 온비드 API 조회 지연: ${e.message || '네트워크 확인'}`);
+    }
+  } finally {
+    ob.loading = false;
+    if (S.tab === 'bid' && S.bidSub === 'onbid') renderBidOnbidBody();
+  }
+}
+
+async function fetchOnbidBidDetail(cltrMngNo, pbctCdtnNo) {
+  const ob = S.onbid;
+  const cNo = String(cltrMngNo || '').trim();
+  const pNo = String(pbctCdtnNo || '').trim();
+  if (!cNo || !pNo) {
+    toast('물건관리번호(cltrMngNo)와 공매조건번호(pbctCdtnNo)를 모두 입력하세요.');
+    return;
+  }
+  ob.cltrMngNo = cNo;
+  ob.pbctCdtnNo = pNo;
+  ob.dtlLoading = true;
+  ob.dtlData = null;
+  ob.dtlMsg = '';
+  renderBidOnbidBody();
+
+  try {
+    const { dataGoEnc } = getApiKeys();
+    const url = `https://apis.data.go.kr/B010003/OnbidCltrBidDtlSrvc2/getCltrBidInf2?serviceKey=${dataGoEnc}&cltrMngNo=${encodeURIComponent(cNo)}&pbctCdtnNo=${encodeURIComponent(pNo)}&resultType=json`;
+    const j = await fetchOnbidJsonTimeout(url, 12000);
+    const rCode = j?.header?.resultCode || j?.result?.resultCode || '';
+    const rMsg = j?.header?.resultMsg || j?.result?.resultMsg || '';
+    const item = j?.body?.items?.item || j?.body?.item || j?.response?.body?.items?.item || null;
+    if (rCode === '03' || !item || (Array.isArray(item) && !item.length)) {
+      ob.dtlMsg = `조회 결과 없음 (${rCode || 'NODATA'}: ${rMsg || '해당 물건관리번호/공매조건번호에 등록된 입찰정보가 없습니다'})`;
+    } else {
+      ob.dtlData = Array.isArray(item) ? item : [item];
+      ob.dtlMsg = `✅ 실시간 물건상세 입찰정보 ${ob.dtlData.length}건 조회 완료`;
+    }
+  } catch (e) {
+    ob.dtlMsg = `⚠️ 온비드 상세조회 오류: ${e.message || '네트워크 확인'}`;
+  } finally {
+    ob.dtlLoading = false;
+    if (S.tab === 'bid' && S.bidSub === 'onbid') renderBidOnbidBody();
+  }
+}
+
+function renderBidOnbidBody() {
+  const host = $('bidBody');
+  if (!host) return;
+  const ob = S.onbid;
+  if (!ob.loaded && !ob.loading) {
+    fetchOnbidData();
+  }
+
+  const q = ob.q.trim().toLowerCase();
+  const visibleAddrs = q
+    ? ob.addrItems.filter((x) => `${x.sdnm || ''} ${x.sggnm || ''} ${x.emdNm || ''} ${x.dtlAddr || ''}`.toLowerCase().includes(q))
+    : ob.addrItems;
+  const isMob = window.innerWidth <= 820;
+  const topCats = ob.usgCodes.filter((c) => !c.upCtgrId);
+  const subCats = ob.usgCodes.filter((c) => String(c.upCtgrId || '') === String(ob.usgTop || '10000'));
+  const subIds = new Set(subCats.map((c) => String(c.ctgrId)));
+  const leafCats = ob.usgCodes.filter((c) => subIds.has(String(c.upCtgrId || '')));
+  const watchList = typeof loadWatchRegions === 'function' ? loadWatchRegions() : [];
+  const totalPages = Math.max(1, Math.ceil((ob.totalFiltered || 0) / ob.pageSize));
+
+  host.innerHTML = `
+    <div style="display:flex;flex-direction:column;gap:14px">
+      <div class="kpi-grid" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr))">
+        <div class="kpi-card">
+          <div class="kpi-label">🏛️ 전국 온비드 공매 소재지</div>
+          <div class="kpi-val" style="color:var(--c-bid)">${ob.totalAll ? fmt(ob.totalAll) + '건' : '조회 중…'}</div>
+          <div class="kpi-sub">캠코 차세대 OnbidCodeSrvc 실시간</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">📍 현재 선택 지역 공매</div>
+          <div class="kpi-val" style="color:#059669">${fmt(ob.totalFiltered)}건</div>
+          <div class="kpi-sub">${esc(ob.sdnm || '전국')} ${esc(ob.sggnm || '전체')}</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">🗂️ 온비드 공식 용도분류</div>
+          <div class="kpi-val" style="color:#2563eb">${fmt(ob.usgCodes.length)}종</div>
+          <div class="kpi-sub">대분류 ${fmt(topCats.length)}개 (부동산·자동차·설비 등)</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">🔍 물건상세 입찰조회 API</div>
+          <div class="kpi-val" style="color:#7c3aed">연동 완료</div>
+          <div class="kpi-sub">OnbidCltrBidDtlSrvc2 · JSON+XML</div>
+        </div>
+      </div>
+
+      ${ob.snapInfo ? `<div style="padding:8px 12px;border-radius:10px;background:#ecfdf5;border:1px solid #a7f3d0;color:#065f46;font-size:12px;font-weight:700">${esc(ob.snapInfo)}</div>` : ''}
+
+      <div style="background:var(--surface2);border:1px solid var(--border);border-radius:12px;padding:12px">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+          <strong style="font-size:14px">📍 지역별 캠코 온비드 공매 소재지 실시간 탐색</strong>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <a class="btn btn-sm btn-primary" href="https://www.onbid.co.kr/op/cta/cltrdtl/collateralRealEstateList.do" target="_blank" rel="noopener">🏛️ 온비드 부동산 공매 ↗</a>
+            <button id="btnOnbidCsv" class="btn btn-sm btn-emerald" type="button">📥 CSV</button>
+            <button id="btnOnbidRefresh" class="btn btn-sm btn-ghost" type="button" ${ob.loading ? 'disabled' : ''}>🔄 새로고침</button>
+          </div>
+        </div>
+
+        ${watchList.length ? `
+          <div class="chips" style="margin-bottom:8px">
+            <span style="font-size:11px;color:var(--muted);font-weight:700;align-self:center">🔔 관심지역 1클릭:</span>
+            ${watchList.map((w) => {
+              const fullSd = ONBID_SIDO_SHORT_TO_FULL[w.sidoShort] || w.sidoShort || '';
+              const active = ob.sdnm === fullSd && ob.sggnm === (w.name || '');
+              return `<button type="button" class="chip ${active ? 'active' : ''}" data-ob-watch-sd="${esc(fullSd)}" data-ob-watch-sgg="${esc(w.name || '')}">${esc(w.sidoShort)} ${esc(w.name)}</button>`;
+            }).join('')}
+            <button type="button" class="chip ${!ob.sdnm && !ob.sggnm ? 'active' : ''}" data-ob-watch-sd="" data-ob-watch-sgg="">🇰🇷 전국 전체</button>
+          </div>
+        ` : ''}
+
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+          <select id="obSdSel" class="inp" style="min-width:140px;flex:1 1 140px">
+            ${ONBID_SIDO_LIST.map((s) => `<option value="${esc(s)}" ${ob.sdnm === s ? 'selected' : ''}>${s || '전국 전체 시도'}</option>`).join('')}
+          </select>
+          <input id="obSggInp" class="inp" style="min-width:120px;flex:1 1 120px" placeholder="시군구 (예: 강남구, 부평구)" value="${esc(ob.sggnm)}" />
+          <input id="obQInp" class="inp" style="min-width:150px;flex:2 1 160px" placeholder="읍면동 · 건물명 · 지번 결과 내 검색" value="${esc(ob.q)}" />
+          <button id="btnOnbidSearch" class="btn btn-primary btn-sm" type="button" ${ob.loading ? 'disabled' : ''}>🔍 실시간 조회</button>
+        </div>
+
+        <div style="margin-top:10px">
+          ${ob.loading ? '<div style="padding:28px;text-align:center;color:var(--muted)">🏛️ 캠코 차세대 온비드 공매 소재지 불러오는 중…</div>' : (
+            !visibleAddrs.length
+              ? '<div style="padding:24px;text-align:center;color:var(--muted)">선택한 조건의 공매 소재지가 없습니다. 시군구를 비우거나 다른 지역을 선택해 보세요.</div>'
+              : (isMob ? `
+                <div style="display:flex;flex-direction:column;gap:8px">
+                  ${visibleAddrs.map((x) => {
+                    const fullAddr = [x.sdnm, x.sggnm, x.emdNm, x.dtlAddr].filter(Boolean).join(' ');
+                    return `
+                      <div style="background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:10px 12px">
+                        <div style="display:flex;justify-content:space-between;gap:6px;align-items:center;margin-bottom:4px">
+                          <span class="badge" style="background:#eff6ff;color:#1d4ed8">${esc(x.sdnm || '-')} ${esc(x.sggnm || '')}</span>
+                          <span style="font-size:11px;color:var(--muted);font-weight:700">${esc(x.emdNm || '')}</span>
+                        </div>
+                        <div style="font-size:13px;font-weight:700;line-height:1.4;margin-bottom:8px;word-break:break-word">${esc(x.dtlAddr || fullAddr)}</div>
+                        <div style="display:flex;gap:6px;flex-wrap:wrap">
+                          <a class="btn btn-sm btn-primary" href="https://www.onbid.co.kr/op/cta/cltrdtl/collateralRealEstateList.do" target="_blank" rel="noopener">🏛️ 온비드 ↗</a>
+                          <a class="btn btn-sm btn-ghost" href="https://map.naver.com/p/search/${encodeURIComponent(fullAddr)}" target="_blank" rel="noopener">🗺️ 네이버지도</a>
+                          <button type="button" class="btn btn-sm btn-ghost" data-ob-copy="${esc(fullAddr)}">📋 주소복사</button>
+                        </div>
+                      </div>
+                    `;
+                  }).join('')}
+                </div>
+              ` : `
+                <div class="table-wrap">
+                  <table class="tbl">
+                    <thead>
+                      <tr><th>시도</th><th>시군구</th><th>읍면동</th><th>온비드 공매 물건 상세소재지</th><th style="width:210px">바로가기</th></tr>
+                    </thead>
+                    <tbody>
+                      ${visibleAddrs.map((x) => {
+                        const fullAddr = [x.sdnm, x.sggnm, x.emdNm, x.dtlAddr].filter(Boolean).join(' ');
+                        return `
+                          <tr>
+                            <td>${esc(x.sdnm || '-')}</td>
+                            <td><strong>${esc(x.sggnm || '-')}</strong></td>
+                            <td>${esc(x.emdNm || '-')}</td>
+                            <td style="font-weight:600">${esc(x.dtlAddr || '-')}</td>
+                            <td>
+                              <div style="display:flex;gap:4px;flex-wrap:wrap">
+                                <a class="btn btn-sm btn-primary" href="https://www.onbid.co.kr/op/cta/cltrdtl/collateralRealEstateList.do" target="_blank" rel="noopener">온비드↗</a>
+                                <a class="btn btn-sm btn-ghost" href="https://map.naver.com/p/search/${encodeURIComponent(fullAddr)}" target="_blank" rel="noopener">지도</a>
+                                <button type="button" class="btn btn-sm btn-ghost" data-ob-copy="${esc(fullAddr)}">복사</button>
+                              </div>
+                            </td>
+                          </tr>
+                        `;
+                      }).join('')}
+                    </tbody>
+                  </table>
+                </div>
+              `)
+          )}
+        </div>
+
+        ${ob.totalFiltered > ob.pageSize ? `
+          <div style="display:flex;justify-content:center;align-items:center;gap:8px;margin-top:10px">
+            <button id="btnObPrev" class="btn btn-sm btn-ghost" type="button" ${ob.page <= 1 ? 'disabled' : ''}>◀ 이전</button>
+            <span style="font-size:12px;color:var(--muted);font-weight:700">${ob.page} / ${fmt(totalPages)} 페이지 (총 ${fmt(ob.totalFiltered)}건)</span>
+            <button id="btnObNext" class="btn btn-sm btn-ghost" type="button" ${ob.page >= totalPages ? 'disabled' : ''}>다음 ▶</button>
+          </div>
+        ` : ''}
+      </div>
+
+      <div style="background:var(--surface2);border:1px solid var(--border);border-radius:12px;padding:12px">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+          <div>
+            <strong style="font-size:14px">🔎 차세대 온비드 물건상세 입찰정보 실시간 조회 (OnbidCltrBidDtlSrvc2)</strong>
+            <div style="font-size:12px;color:var(--muted)">온비드 포털에서 확인한 물건관리번호(cltrMngNo)와 공매조건번호(pbctCdtnNo)를 입력하면 입찰방법·제한·회차별 최저입찰가를 실시간 조회합니다.</div>
+          </div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+          <input id="obCltrNo" class="inp" style="min-width:170px;flex:1 1 170px" placeholder="물건관리번호 (예: 2025-12345-001)" value="${esc(ob.cltrMngNo)}" />
+          <input id="obPbctNo" class="inp" style="min-width:150px;flex:1 1 150px" placeholder="공매조건번호 (예: 1234567)" value="${esc(ob.pbctCdtnNo)}" />
+          <button id="btnObDtlQuery" class="btn btn-amber btn-sm" type="button" ${ob.dtlLoading ? 'disabled' : ''}>${ob.dtlLoading ? '조회 중…' : '⚡ 상세 입찰정보 조회'}</button>
+        </div>
+        ${ob.dtlMsg ? `<div style="margin-top:8px;font-size:12px;font-weight:700;color:${ob.dtlData ? '#059669' : '#b45309'}">${esc(ob.dtlMsg)}</div>` : ''}
+        ${ob.dtlData ? `
+          <div style="margin-top:10px;display:flex;flex-direction:column;gap:8px">
+            ${ob.dtlData.map((d, idx) => `
+              <div style="background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:10px">
+                <div style="font-size:12px;font-weight:800;margin-bottom:6px;color:var(--c-bid)">회차/상세 #${idx + 1}</div>
+                <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(165px,1fr));gap:6px;font-size:12px">
+                  ${Object.entries(d).filter(([, v]) => v !== null && v !== undefined && String(v).trim() !== '').slice(0, 16).map(([k, v]) => `
+                    <div style="background:var(--surface2);padding:6px 8px;border-radius:8px">
+                      <div style="font-size:10px;color:var(--muted)">${esc(k)}</div>
+                      <div style="font-weight:700;word-break:break-all">${esc(typeof v === 'object' ? JSON.stringify(v) : String(v))}</div>
+                    </div>
+                  `).join('')}
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        ` : ''}
+      </div>
+
+      <div style="background:var(--surface2);border:1px solid var(--border);border-radius:12px;padding:12px">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+          <strong style="font-size:14px">🗂️ 온비드 공식 422종 용도 분류 코드 트리 (getOnbidUsgCodeInfo)</strong>
+          <span style="font-size:11px;color:var(--muted)">대분류 클릭 시 중·소분류 공식 코드 확인</span>
+        </div>
+        <div class="chips" style="margin-bottom:10px">
+          ${topCats.map((c) => `<button type="button" class="chip ${String(ob.usgTop) === String(c.ctgrId) ? 'active' : ''}" data-ob-top="${esc(c.ctgrId)}">${esc(c.ctgrNm)} (${esc(c.ctgrId)})</button>`).join('')}
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:8px">
+          ${subCats.map((sc) => {
+            const kids = leafCats.filter((l) => String(l.upCtgrId) === String(sc.ctgrId));
+            return `
+              <div style="background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:10px">
+                <div style="font-size:13px;font-weight:800;margin-bottom:4px">${esc(sc.ctgrNm)} <span style="font-size:11px;color:var(--muted);font-weight:600">#${esc(sc.ctgrId)}</span></div>
+                <div style="font-size:11px;color:var(--muted);line-height:1.5">${kids.length ? kids.map((k) => `${esc(k.ctgrNm)}(${esc(k.ctgrId)})`).join(' · ') : '세부분류 없음'}</div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      </div>
+    </div>
+  `;
+
+  host.querySelectorAll('[data-ob-watch-sd]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      ob.sdnm = btn.dataset.obWatchSd || '';
+      ob.sggnm = btn.dataset.obWatchSgg || '';
+      ob.page = 1;
+      fetchOnbidData();
+    });
+  });
+  $('obSdSel')?.addEventListener('change', (e) => {
+    ob.sdnm = e.target.value;
+    ob.sggnm = '';
+    ob.page = 1;
+    fetchOnbidData();
+  });
+  $('obSggInp')?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { ob.sggnm = e.target.value.trim(); ob.page = 1; fetchOnbidData(); }
+  });
+  $('obQInp')?.addEventListener('input', (e) => {
+    ob.q = e.target.value;
+    renderBidOnbidBody();
+  });
+  $('btnOnbidSearch')?.addEventListener('click', () => {
+    ob.sdnm = $('obSdSel')?.value || '';
+    ob.sggnm = ($('obSggInp')?.value || '').trim();
+    ob.page = 1;
+    fetchOnbidData();
+  });
+  $('btnOnbidRefresh')?.addEventListener('click', () => fetchOnbidData({ force: true }));
+  $('btnOnbidCsv')?.addEventListener('click', () => {
+    downloadCsv(
+      `nexusone_onbid_${ob.sdnm || 'all'}_${new Date().toISOString().slice(0, 10)}.csv`,
+      ['시도', '시군구', '읍면동', '상세소재지'],
+      visibleAddrs.map((x) => [x.sdnm || '', x.sggnm || '', x.emdNm || '', x.dtlAddr || ''])
+    );
+    toast(`📥 온비드 공매 소재지 ${fmt(visibleAddrs.length)}건 CSV 다운로드 완료`);
+  });
+  $('btnObPrev')?.addEventListener('click', () => { if (ob.page > 1) { ob.page--; fetchOnbidData(); } });
+  $('btnObNext')?.addEventListener('click', () => { if (ob.page < totalPages) { ob.page++; fetchOnbidData(); } });
+  host.querySelectorAll('[data-ob-copy]').forEach((b) => {
+    b.addEventListener('click', () => {
+      navigator.clipboard?.writeText(b.dataset.obCopy).then(() => toast('📋 공매 소재지 주소 복사 완료'));
+    });
+  });
+  host.querySelectorAll('[data-ob-top]').forEach((b) => {
+    b.addEventListener('click', () => { ob.usgTop = b.dataset.obTop; renderBidOnbidBody(); });
+  });
+  $('btnObDtlQuery')?.addEventListener('click', () => {
+    fetchOnbidBidDetail($('obCltrNo')?.value, $('obPbctNo')?.value);
   });
 }
 
@@ -16528,6 +16916,20 @@ async function runFull10ApiDiag() {
         const xml = await fetch(`https://apis.data.go.kr/B550624/fctryRegistLndpclInfo/getFctryLndpclService?serviceKey=${dataGoEnc}&pageNo=1&numOfRows=1&cmpnyNm=${encodeURIComponent('삼성')}`).then((r) => r.text());
         const ok = xml.includes('NORMAL_SERVICE');
         return { ok, status: ok ? '정상 연결 (XML)' : '오류', detail: ok ? '팩토리온 필지정보 NORMAL SERVICE' : '응답 확인 필요' };
+      },
+    },
+    {
+      name: '21. 캠코 차세대 온비드 코드·주소',
+      url: `https://apis.data.go.kr/B010003/OnbidCodeSrvc/getOnbidDtlAddrInfo?serviceKey=${dataGoEnc}&pageNo=1&numOfRows=1&resultType=json`,
+      parse: (j) => `전국 공매 소재지 ${fmt(j?.body?.totalCount || 0)}건 실시간`,
+    },
+    {
+      name: '22. 캠코 차세대 온비드 물건상세 입찰',
+      fn: async () => {
+        const j = await fetch(`https://apis.data.go.kr/B010003/OnbidCltrBidDtlSrvc2/getCltrBidInf2?serviceKey=${dataGoEnc}&cltrMngNo=202500001&pbctCdtnNo=1&resultType=json`).then((r) => r.json());
+        const code = j?.header?.resultCode || j?.result?.resultCode || '';
+        const ok = code === '00' || code === '03';
+        return { ok, status: ok ? '정상 인증 (JSON)' : '오류', detail: ok ? `OnbidCltrBidDtlSrvc2 응답 정상 (${code})` : '키·승인 상태 확인 필요' };
       },
     },
     {

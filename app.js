@@ -5015,24 +5015,46 @@ function renderOverview() {
       </div>
     ` : ''}
 
+    <!-- V56 SIGUNGU 1-CLICK SIDO FILTER BAR (Auto-Zooms Map + Filters Visual Board) -->
+    ${(() => {
+      const sidoOrder = ['11', '31', '23', '21', '22', '25', '24', '26', '29', '32', '33', '34', '35', '36', '37', '38', '39'];
+      const sidoMap = new Map();
+      for (const r of S.fusion.regions) {
+        if (!sidoMap.has(r.sd)) sidoMap.set(r.sd, { sd: r.sd, short: r.sidoShort || r.sidoName, cnt: 0 });
+        sidoMap.get(r.sd).cnt++;
+      }
+      const sidoChips = sidoOrder.map((sd) => sidoMap.get(sd)).filter(Boolean);
+      const curSidoObj = S.ovSido ? sidoMap.get(S.ovSido) : null;
+      return `
+      <div class="sgg-sido-bar">
+        <span style="font-size:11.5px;font-weight:800;color:var(--c-corp);white-space:nowrap;margin-right:2px">📍 권역 선택:</span>
+        <button type="button" class="sgg-sido-chip ${!S.ovSido ? 'active' : ''}" data-ov-sido="">전국<span class="cnt">(${S.fusion.regions.length})</span></button>
+        ${sidoChips.map((s) => `<button type="button" class="sgg-sido-chip ${S.ovSido === s.sd ? 'active' : ''}" data-ov-sido="${s.sd}">${esc(s.short)}<span class="cnt">(${s.cnt})</span></button>`).join('')}
+        ${curSidoObj ? `<span style="margin-left:auto;font-size:11px;font-weight:700;color:var(--c-sbiz);white-space:nowrap">✨ ${esc(curSidoObj.short)} ${curSidoObj.cnt}개 시군구 집중 확대 중</span>` : ''}
+      </div>`;
+    })()}
+
     <div class="grid-2">
-      <!-- LEFT: Interactive Korea 229 Sigungu Map (Zoom/Pan + 8 Metrics) -->
+      <!-- LEFT: Interactive Korea 229 Sigungu Map (Zoom/Pan + Sido Auto-Focus + Labels) -->
       <div class="card">
         <div class="card-head">
           <div>
             <h2 class="card-title">🗺️ 대한민국 229 시군구 통합 GIS 히트맵</h2>
-            <p class="card-sub">클릭=360° 스캔 · 휠/버튼=확대 · 드래그=이동 · 8대 전문가 지표 전환</p>
+            <p class="card-sub">시도 선택 시 자동 확대·지명 표시 · 클릭=360° 스캔 · 8대 지표 색상 전환</p>
           </div>
-          <select id="ovMapMetric" class="select">
-            <option value="total" ${S.mapMetric === 'total' ? 'selected' : ''}>🏆 통합 융합지수 (가중치 반영)</option>
-            <option value="corp" ${S.mapMetric === 'corp' ? 'selected' : ''}>🏢 기업 활력지수</option>
-            <option value="bid" ${S.mapMetric === 'bid' ? 'selected' : ''}>🎯 입찰·사전규격·인허가</option>
-            <option value="sbiz" ${S.mapMetric === 'sbiz' ? 'selected' : ''}>🏪 상권 밀도</option>
-            <option value="newRate" ${S.mapMetric === 'newRate' ? 'selected' : ''}>🆕 2026 신규개업 활력률(%)</option>
-            <option value="re" ${S.mapMetric === 're' ? 'selected' : ''}>🏠 청약·착공·K-apt</option>
-            <option value="lq" ${S.mapMetric === 'lq' ? 'selected' : ''}>📐 기업 특화 입지계수(LQ)</option>
-            <option value="blueOcean" ${S.mapMetric === 'blueOcean' ? 'selected' : ''}>💎 미개척 블루오션 지수</option>
-          </select>
+          <div style="display:flex;gap:5px;align-items:center;flex-wrap:wrap">
+            <button id="btnMapLabels" type="button" class="toggle-pill ${S.ovMapLabels !== false ? 'on' : ''}" style="padding:4px 8px;font-size:11px">🏷️ 지명라벨</button>
+            <select id="ovMapMetric" class="select">
+              <option value="total" ${S.mapMetric === 'total' ? 'selected' : ''}>🏆 통합 융합지수 (가중치 반영)</option>
+              <option value="corp" ${S.mapMetric === 'corp' ? 'selected' : ''}>🏢 기업 활력지수</option>
+              <option value="bid" ${S.mapMetric === 'bid' ? 'selected' : ''}>🎯 입찰·사전규격·인허가</option>
+              <option value="sbiz" ${S.mapMetric === 'sbiz' ? 'selected' : ''}>🏪 상권 밀도</option>
+              <option value="newRate" ${S.mapMetric === 'newRate' ? 'selected' : ''}>🆕 2026 신규개업 활력률(%)</option>
+              <option value="re" ${S.mapMetric === 're' ? 'selected' : ''}>🏠 청약·착공·K-apt</option>
+              <option value="lq" ${S.mapMetric === 'lq' ? 'selected' : ''}>📐 기업 특화 입지계수(LQ)</option>
+              <option value="blueOcean" ${S.mapMetric === 'blueOcean' ? 'selected' : ''}>💎 미개척 블루오션 지수</option>
+            </select>
+          </div>
         </div>
 
         <div class="chips nx-swipe-chips" style="margin-bottom:10px">
@@ -5066,76 +5088,35 @@ function renderOverview() {
 
     ${S.opts.showBcgCharts ? `<div id="ovVizWrap" class="nx-collapsible-panel ${S.ovVizOpen ? '' : 'collapsed'}">${renderVisualizationsDeck(reg)}</div>` : ''}
 
-    <!-- TOP 25 RANKING + PARETO/LORENZ EXPERT CARD -->
-    <div class="card" style="margin-top:16px">
-      <div class="card-head">
-        <div>
-          <h2 class="card-title">🏆 전국 229 시군구 4-Way 통합 기회 랭킹 TOP 25</h2>
-          <p class="card-sub">
-            상위 20% 시군구 집중도(파레토): <b>${lorenz.top20Share}%</b> · 지니계수(Gini): <b>${lorenz.gini}</b>
-            (${lorenz.gini >= 0.45 ? '고집중·핵심거점 타깃팅 유리' : '전국 분산형 시장'})
-          </p>
-        </div>
-        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;max-width:100%">
-          <div class="chips nx-swipe-chips">
-            ${[
-              ['total', '통합점수'],
-              ['blueOcean', '💎 블루오션'],
-              ['corp', '법인수'],
-              ['bid', '입찰·인허가'],
-              ['sbiz', '소상공인'],
-              ['newRate', '🆕 신규율%'],
-              ['re', '청약·착공'],
-            ].map(([k, lb]) => `<button class="chip ${S.rankSort === k ? 'active' : ''}" data-rank-sort="${k}">${lb}</button>`).join('')}
-          </div>
-          <button id="btnExport229Csv" class="btn btn-sm btn-emerald" type="button">📥 229시군구 CSV</button>
-        </div>
-      </div>
-
-      <div style="display:grid;grid-template-columns:1fr 220px;gap:14px;align-items:start" class="rank-lorenz-grid">
-        <div class="table-wrap">
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th>#</th>
-                <th>시군구</th>
-                <th>통합(블루오션)</th>
-                <th>🏢 법인(LQ)</th>
-                <th>🎯 입찰·사전·인허가</th>
-                <th>🏪 상가(2026신규율)</th>
-                <th>🏠 분양·착공</th>
-                <th>비교</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${getSortedFusion(S.rankSort).slice(0, 25).map((r, i) => `
-                <tr data-pick-rid="${r.rid}" ${r.rid === reg.rid ? 'style="background:var(--c-corp-bg)"' : ''}>
-                  <td><b>${i + 1}</b></td>
-                  <td><b>${esc(r.fullName)}</b></td>
-                  <td><span class="tag tag-corp">${r.scores.total}점</span> <span class="tag tag-sbiz" title="블루오션 지수">💎${r.quant?.blueOcean ?? 0}</span></td>
-                  <td>${fmt(r.corp.cnt)} <span style="color:var(--muted)">(LQ ${r.quant?.lqCorp ?? 0})</span></td>
-                  <td>${fmt(r.bid.bidCnt + r.bid.preSpecCnt + r.bid.archCnt + r.bid.aptOppCnt)}건</td>
-                  <td>${fmt(r.sbiz.cnt)} <span style="color:var(--c-sbiz)">(${r.quant?.newRatePct ?? 0}%)</span></td>
-                  <td>분양 ${r.re.aptCnt + r.re.remndrCnt} · 착공 ${r.re.startCnt}</td>
-                  <td><button class="btn btn-sm" data-set-cmp="${r.rid}" type="button">${S.compareRid === r.rid ? '✓비교중' : '⚔️비교'}</button></td>
-                </tr>
-              `).join('')}
-            </tbody>
-          </table>
-        </div>
-
-        <div class="domain-box" style="text-align:center">
-          <h4 style="justify-content:center;margin-bottom:4px">📈 파레토 · 로렌츠 곡선</h4>
-          ${renderLorenzSvg(lorenz)}
-          <div style="font-size:11.5px;color:var(--text-2);margin-top:6px;line-height:1.5">
-            지니계수 <b>${lorenz.gini}</b><br/>상위 20% 비중 <b>${lorenz.top20Share}%</b>
-          </div>
-        </div>
-      </div>
-    </div>
+    <!-- V56 SIGUNGU ADVANCED VISUALIZATION BOARD (Cards Heatmap · Avg-Line Bar Chart · Table+Lorenz) -->
+    ${renderSggVisualBoardHtml(reg, lorenz)}
   `;
 
   // Wire Overview Events
+  $('mainStage').querySelectorAll('[data-ov-sido]').forEach((b) => {
+    b.addEventListener('click', () => {
+      S.ovSido = b.dataset.ovSido || '';
+      S.svgZoom = 1;
+      S.svgPan = { x: 0, y: 0 };
+      if (S.ovSido) {
+        const inSido = getSortedFusion(S.rankSort).filter((r) => r.sd === S.ovSido);
+        if (inSido.length) S.selectedRid = inSido[0].rid;
+      }
+      renderOverview();
+    });
+  });
+  $('btnMapLabels')?.addEventListener('click', () => {
+    S.ovMapLabels = S.ovMapLabels === false ? true : false;
+    renderOverview();
+  });
+  $('mainStage').querySelectorAll('[data-sgg-view]').forEach((b) => {
+    b.addEventListener('click', () => { S.ovSggView = b.dataset.sggView; renderOverview(); });
+  });
+  let ovSggT = null;
+  $('fOvSggQ')?.addEventListener('input', (e) => {
+    clearTimeout(ovSggT);
+    ovSggT = setTimeout(() => { S.ovSggQ = e.target.value; renderOverview(); $('fOvSggQ')?.focus(); }, 180);
+  });
   $('btnOvOptToggle')?.addEventListener('click', () => { S.ovOptOpen = !S.ovOptOpen; renderOverview(); });
   $('btnToggleSlidersQuick')?.addEventListener('click', () => { S.showSliders = !S.showSliders; renderOverview(); });
   $('btnOvVizToggle')?.addEventListener('click', () => { S.ovVizOpen = !S.ovVizOpen; renderOverview(); });
@@ -5250,21 +5231,272 @@ function scoreColor(val, metric) {
   return pal[idx];
 }
 
+function getFusionNationalStats() {
+  const regs = S.fusion?.regions || [];
+  const n = Math.max(1, regs.length);
+  const byTotal = [...regs].sort((a, b) => b.scores.total - a.scores.total);
+  const rankMap = new Map(byTotal.map((r, i) => [r.rid, i + 1]));
+  const avg = {
+    total: Math.round(regs.reduce((s, r) => s + r.scores.total, 0) / n),
+    corp: Math.round(regs.reduce((s, r) => s + r.scores.corp, 0) / n),
+    bid: Math.round(regs.reduce((s, r) => s + r.scores.bid, 0) / n),
+    sbiz: Math.round(regs.reduce((s, r) => s + r.scores.sbiz, 0) / n),
+    re: Math.round(regs.reduce((s, r) => s + r.scores.re, 0) / n),
+    blueOcean: Math.round(regs.reduce((s, r) => s + (r.quant?.blueOcean || 0), 0) / n),
+    newRate: +(regs.reduce((s, r) => s + (r.quant?.newRatePct || 0), 0) / n).toFixed(1),
+    corpCnt: Math.round(regs.reduce((s, r) => s + r.corp.cnt, 0) / n),
+    sbizCnt: Math.round(regs.reduce((s, r) => s + r.sbiz.cnt, 0) / n),
+    bidSum: Math.round(regs.reduce((s, r) => s + r.bid.bidCnt + r.bid.preSpecCnt + r.bid.archCnt + r.bid.aptOppCnt, 0) / n),
+    reSum: Math.round(regs.reduce((s, r) => s + r.re.aptCnt + r.re.remndrCnt + r.re.startCnt + r.re.kaptCnt, 0) / n),
+  };
+  return { totalN: regs.length, rankMap, avg };
+}
+
+function getSggStrengthTag(r) {
+  const q = r.quant || {};
+  if (r.scores.total >= 82) return { txt: '👑 전국 초핵심 거점', cls: 'tag-corp', color: '#4f46e5', grade: 'S+' };
+  if ((q.blueOcean || 0) >= 75) return { txt: '💎 블루오션 유망', cls: 'tag-sbiz', color: '#059669', grade: 'S' };
+  if ((q.lqCorp || 0) >= 1.35) return { txt: '🏢 법인·B2B 특화', cls: 'tag-corp', color: '#6366f1', grade: 'A+' };
+  if ((q.newRatePct || 0) >= 5.0) return { txt: '🆕 신규개업 급증', cls: 'tag-bid', color: '#d97706', grade: 'A+' };
+  if (r.scores.re >= 70) return { txt: '🏠 신축·청약 활발', cls: 'tag-re', color: '#e11d48', grade: 'A' };
+  if (r.scores.total >= 65) return { txt: '✅ 균형 유망권역', cls: 'tag-sbiz', color: '#0ea5e9', grade: 'A' };
+  return { txt: '🌱 잠재 성장권역', cls: 'tag-gray', color: '#64748b', grade: 'B' };
+}
+
+function renderSggVisualBoardHtml(reg, lorenz) {
+  const nat = getFusionNationalStats();
+  const viewMode = S.ovSggView || 'cards';
+  const q = (S.ovSggQ || '').trim().toLowerCase();
+  const allSorted = getSortedFusion(S.rankSort);
+  const filtered = allSorted.filter((r) => {
+    if (S.ovSido && r.sd !== S.ovSido) return false;
+    if (q && !`${r.fullName} ${r.name} ${r.sidoShort || ''}`.toLowerCase().includes(q)) return false;
+    return true;
+  });
+
+  const metricMeta = {
+    total: { lbl: '통합점수', unit: '점', val: (r) => r.scores.total, avg: nat.avg.total, color: '#4f46e5' },
+    blueOcean: { lbl: '블루오션', unit: '점', val: (r) => r.quant?.blueOcean ?? 0, avg: nat.avg.blueOcean, color: '#059669' },
+    corp: { lbl: '법인수', unit: '사', val: (r) => r.corp.cnt, avg: nat.avg.corpCnt, color: '#6366f1' },
+    bid: { lbl: '입찰·인허가', unit: '건', val: (r) => r.bid.bidCnt + r.bid.preSpecCnt + r.bid.archCnt + r.bid.aptOppCnt, avg: nat.avg.bidSum, color: '#d97706' },
+    sbiz: { lbl: '상가수', unit: '개', val: (r) => r.sbiz.cnt, avg: nat.avg.sbizCnt, color: '#10b981' },
+    newRate: { lbl: '신규개업률', unit: '%', val: (r) => r.quant?.newRatePct ?? 0, avg: nat.avg.newRate, color: '#0284c7' },
+    re: { lbl: '분양·착공', unit: '건', val: (r) => r.re.aptCnt + r.re.remndrCnt + r.re.startCnt + r.re.kaptCnt, avg: nat.avg.reSum, color: '#e11d48' },
+  };
+  const mm = metricMeta[S.rankSort] || metricMeta.total;
+  const scopeLabel = S.ovSido ? (filtered[0]?.sidoShort || '선택 시도') : '전국 229';
+  const listLimit = S.ovSido || q ? 40 : 28;
+  const shown = filtered.slice(0, listLimit);
+
+  let bodyHtml = '';
+  if (viewMode === 'cards') {
+    bodyHtml = `
+      <div style="display:flex;gap:10px;flex-wrap:wrap;font-size:11px;color:var(--muted);margin-bottom:8px;align-items:center">
+        <span>🎨 하단 컬러바 비율:</span>
+        <span class="ml-item"><span class="ml-dot" style="background:#4f46e5"></span>기업</span>
+        <span class="ml-item"><span class="ml-dot" style="background:#d97706"></span>입찰</span>
+        <span class="ml-item"><span class="ml-dot" style="background:#059669"></span>상권</span>
+        <span class="ml-item"><span class="ml-dot" style="background:#e11d48"></span>부동산</span>
+        <span style="margin-left:auto">카드 클릭 → 상단 360° 상세 스캔 & 지도 하이라이트</span>
+      </div>
+      <div class="sgg-grid">
+        ${shown.map((r) => {
+          const natRank = nat.rankMap.get(r.rid) || 0;
+          const topPct = Math.max(1, Math.round((natRank / Math.max(1, nat.totalN)) * 100));
+          const stg = getSggStrengthTag(r);
+          const oppSum = r.bid.bidCnt + r.bid.preSpecCnt + r.bid.archCnt + r.bid.aptOppCnt;
+          const reSum = r.re.aptCnt + r.re.remndrCnt + r.re.startCnt;
+          const sSum = Math.max(1, r.scores.corp + r.scores.bid + r.scores.sbiz + r.scores.re);
+          const mVal = mm.val(r);
+          return `
+          <div class="sgg-card ${r.rid === reg.rid ? 'selected' : ''}" data-pick-rid="${r.rid}" style="--sgg-c:${stg.color}">
+            <div class="sgg-card-head">
+              <div>
+                <div class="sgg-card-name">${esc(S.ovSido ? r.name : `${r.sidoShort} ${r.name}`)}</div>
+                <div class="sgg-card-rank">전국 #${natRank} (상위 ${topPct}%) · <b style="color:${stg.color}">${stg.grade}</b></div>
+              </div>
+              <div class="sgg-card-score" style="color:${mm.color}">
+                ${S.rankSort === 'newRate' ? mVal : fmt(mVal)}<span style="font-size:10.5px;font-weight:700;color:var(--muted)">${mm.unit}</span>
+              </div>
+            </div>
+            <div class="sgg-mini-stack" title="기업 ${r.scores.corp} · 입찰 ${r.scores.bid} · 상권 ${r.scores.sbiz} · 부동산 ${r.scores.re}">
+              <div style="width:${(r.scores.corp / sSum) * 100}%;background:#4f46e5"></div>
+              <div style="width:${(r.scores.bid / sSum) * 100}%;background:#d97706"></div>
+              <div style="width:${(r.scores.sbiz / sSum) * 100}%;background:#059669"></div>
+              <div style="width:${(r.scores.re / sSum) * 100}%;background:#e11d48"></div>
+            </div>
+            <div class="sgg-card-stats">
+              <span>🏢 법인 <b>${fmt(r.corp.cnt)}</b></span>
+              <span>🏪 상가 <b>${fmt(r.sbiz.cnt)}</b></span>
+              <span>🎯 입찰 <b>${fmt(oppSum)}</b></span>
+              <span>🏠 분양·착공 <b>${fmt(reSum)}</b></span>
+            </div>
+            <div class="sgg-card-foot">
+              <span class="tag ${stg.cls}" style="font-size:10px;padding:1px 6px">${stg.txt}</span>
+              <button class="btn btn-sm" data-set-cmp="${r.rid}" type="button" style="padding:2px 6px;font-size:10.5px">${S.compareRid === r.rid ? '✓비교중' : '⚔️비교'}</button>
+            </div>
+          </div>`;
+        }).join('') || '<div style="grid-column:1/-1;text-align:center;padding:24px;color:var(--muted)">검색 조건에 맞는 시군구가 없습니다.</div>'}
+      </div>`;
+  } else if (viewMode === 'bars') {
+    const maxV = Math.max(1, ...shown.map((r) => mm.val(r)), mm.avg);
+    const avgPct = Math.min(98, Math.max(2, (mm.avg / maxV) * 100));
+    bodyHtml = `
+      <div class="sgg-bar-wrap">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;font-size:11.5px">
+          <span>📊 <b>${esc(scopeLabel)} 시군구별 ${mm.lbl} 비교</b> (막대 클릭 시 360° 스캔)</span>
+          <span style="color:#e11d48;font-weight:800">┃ 빨간 기준선 = 전국 평균 (${S.rankSort === 'newRate' ? mm.avg : fmt(mm.avg)}${mm.unit})</span>
+        </div>
+        ${shown.map((r, i) => {
+          const v = mm.val(r);
+          const pct = Math.min(100, Math.max(2, (v / maxV) * 100));
+          const above = v >= mm.avg;
+          return `
+          <div class="sgg-bar-row ${r.rid === reg.rid ? 'selected' : ''}" data-pick-rid="${r.rid}">
+            <div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:700">
+              <span style="color:var(--muted);margin-right:4px">${i + 1}.</span>${esc(S.ovSido ? r.name : `${r.sidoShort} ${r.name}`)}
+            </div>
+            <div class="sgg-bar-track">
+              <div class="sgg-bar-fill" style="width:${pct.toFixed(1)}%;background:${above ? mm.color : '#94a3b8'}"></div>
+              <div class="sgg-avg-tick" style="left:${avgPct.toFixed(1)}%" title="전국 평균: ${mm.avg}${mm.unit}"></div>
+            </div>
+            <div style="text-align:right;font-weight:800;color:${above ? mm.color : 'var(--muted)'}">
+              ${S.rankSort === 'newRate' ? v : fmt(v)}${mm.unit}
+            </div>
+            <button class="btn btn-sm sgg-bar-cmp" data-set-cmp="${r.rid}" type="button" style="padding:2px 6px;font-size:10.5px">${S.compareRid === r.rid ? '✓비교' : '⚔️'}</button>
+          </div>`;
+        }).join('') || '<div style="text-align:center;padding:20px;color:var(--muted)">표시할 시군구가 없습니다.</div>'}
+      </div>`;
+  } else {
+    bodyHtml = `
+      <div style="display:grid;grid-template-columns:1fr 220px;gap:14px;align-items:start" class="rank-lorenz-grid">
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>#</th><th>시군구</th><th>통합(블루오션)</th><th>🏢 법인(LQ)</th><th>🎯 입찰·사전·인허가</th><th>🏪 상가(2026신규율)</th><th>🏠 분양·착공</th><th>비교</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${shown.map((r, i) => `
+                <tr data-pick-rid="${r.rid}" ${r.rid === reg.rid ? 'style="background:var(--c-corp-bg)"' : ''}>
+                  <td><b>${i + 1}</b></td>
+                  <td><b>${esc(r.fullName)}</b></td>
+                  <td><span class="tag tag-corp">${r.scores.total}점</span> <span class="tag tag-sbiz" title="블루오션 지수">💎${r.quant?.blueOcean ?? 0}</span></td>
+                  <td>${fmt(r.corp.cnt)} <span style="color:var(--muted)">(LQ ${r.quant?.lqCorp ?? 0})</span></td>
+                  <td>${fmt(r.bid.bidCnt + r.bid.preSpecCnt + r.bid.archCnt + r.bid.aptOppCnt)}건</td>
+                  <td>${fmt(r.sbiz.cnt)} <span style="color:var(--c-sbiz)">(${r.quant?.newRatePct ?? 0}%)</span></td>
+                  <td>분양 ${r.re.aptCnt + r.re.remndrCnt} · 착공 ${r.re.startCnt}</td>
+                  <td><button class="btn btn-sm" data-set-cmp="${r.rid}" type="button">${S.compareRid === r.rid ? '✓비교중' : '⚔️비교'}</button></td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        </div>
+        <div class="domain-box" style="text-align:center">
+          <h4 style="justify-content:center;margin-bottom:4px">📈 파레토 · 로렌츠 곡선</h4>
+          ${renderLorenzSvg(lorenz)}
+          <div style="font-size:11.5px;color:var(--text-2);margin-top:6px;line-height:1.5">
+            지니계수 <b>${lorenz.gini}</b><br/>상위 20% 비중 <b>${lorenz.top20Share}%</b>
+          </div>
+        </div>
+      </div>`;
+  }
+
+  return `
+    <div class="card" style="margin-top:16px">
+      <div class="card-head">
+        <div>
+          <h2 class="card-title">🎨 ${esc(scopeLabel)} 시군구별 고급 시각화 보드 <span class="tag tag-corp">${filtered.length}개 시군구</span></h2>
+          <p class="card-sub">
+            한눈에 비교하는 시군구 히트맵 · 전국 평균 대비 격차 차트 · 상위 20% 집중도 <b>${lorenz.top20Share}%</b>
+          </p>
+        </div>
+        <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center">
+          <button type="button" class="btn btn-sm ${viewMode === 'cards' ? 'btn-primary' : ''}" data-sgg-view="cards">🎴 카드 히트맵</button>
+          <button type="button" class="btn btn-sm ${viewMode === 'bars' ? 'btn-primary' : ''}" data-sgg-view="bars">📊 평균선 바차트</button>
+          <button type="button" class="btn btn-sm ${viewMode === 'table' ? 'btn-primary' : ''}" data-sgg-view="table">📋 상세표</button>
+          <button id="btnExport229Csv" class="btn btn-sm btn-emerald" type="button">📥 CSV</button>
+        </div>
+      </div>
+
+      <div class="nx-filter-bar" style="margin-bottom:10px">
+        <input id="fOvSggQ" class="input nx-q-inp" value="${esc(S.ovSggQ || '')}" placeholder="🔍 시군구명 빠른 필터 (예: 강남, 분당, 부평, 해운대, 수성…)" />
+        <div class="chips nx-swipe-chips">
+          ${[
+            ['total', '🏆 통합점수'],
+            ['blueOcean', '💎 블루오션'],
+            ['corp', '🏢 법인수'],
+            ['bid', '🎯 입찰·인허가'],
+            ['sbiz', '🏪 상가수'],
+            ['newRate', '🆕 신규율%'],
+            ['re', '🏠 분양·착공'],
+          ].map(([k, lb]) => `<button class="chip ${S.rankSort === k ? 'active' : ''}" data-rank-sort="${k}">${lb}</button>`).join('')}
+        </div>
+      </div>
+
+      ${bodyHtml}
+    </div>`;
+}
+
 function renderKoreaSvg(selectedRid, compareRid = -1) {
   const { w, h, regions } = S.map;
-  const vw = w / S.svgZoom;
-  const vh = h / S.svgZoom;
-  const vx = Math.max(0, Math.min(w - vw, (w - vw) / 2 - S.svgPan.x));
-  const vy = Math.max(0, Math.min(h - vh, (h - vh) / 2 - S.svgPan.y));
+  let vx, vy, vw, vh;
+  if (S.ovSido && S.svgZoom === 1) {
+    const inSido = regions.filter((r) => S.fusionByRid.get(r.id)?.sd === S.ovSido && r.c);
+    if (inSido.length) {
+      const xs = inSido.map((r) => r.c[0]), ys = inSido.map((r) => r.c[1]);
+      const pad = inSido.length <= 2 ? 70 : 48;
+      const minX = Math.max(0, Math.min(...xs) - pad);
+      const maxX = Math.min(w, Math.max(...xs) + pad);
+      const minY = Math.max(0, Math.min(...ys) - pad);
+      const maxY = Math.min(h, Math.max(...ys) + pad);
+      const bw = Math.max(90, maxX - minX);
+      const bh = Math.max(90, maxY - minY);
+      const ratio = w / h;
+      if (bw / bh > ratio) { vw = bw; vh = bw / ratio; }
+      else { vh = bh; vw = bh * ratio; }
+      vx = Math.max(0, Math.min(w - vw, (minX + maxX - vw) / 2));
+      vy = Math.max(0, Math.min(h - vh, (minY + maxY - vh) / 2));
+    }
+  }
+  if (vw === undefined) {
+    vw = w / S.svgZoom;
+    vh = h / S.svgZoom;
+    vx = Math.max(0, Math.min(w - vw, (w - vw) / 2 - S.svgPan.x));
+    vy = Math.max(0, Math.min(h - vh, (h - vh) / 2 - S.svgPan.y));
+  }
+
   const paths = regions.map((r) => {
     const f = S.fusionByRid.get(r.id);
     const val = getMetricValue(f, S.mapMetric);
     const fill = scoreColor(val, S.mapMetric);
-    const cls = r.id === selectedRid ? 'selected' : (r.id === compareRid ? 'selected' : '');
+    const dimmed = S.ovSido && f?.sd !== S.ovSido ? ' dimmed' : '';
+    const cls = (r.id === selectedRid || r.id === compareRid ? 'selected' : '') + dimmed;
     const style = r.id === compareRid ? 'stroke:#059669;stroke-width:2.2' : '';
     return `<path d="${r.d}" fill="${fill}" class="${cls}" style="${style}" data-rid="${r.id}"></path>`;
   }).join('');
-  return `<svg class="korea-svg" viewBox="${vx.toFixed(1)} ${vy.toFixed(1)} ${vw.toFixed(1)} ${vh.toFixed(1)}" aria-label="대한민국 229 시군구 통합 지도">${paths}</svg>`;
+
+  let labels = '';
+  if (S.ovMapLabels !== false) {
+    const zoomFactor = w / vw;
+    const fontSize = Math.max(4.5, Math.min(10.5, 9.8 / Math.sqrt(zoomFactor)));
+    const top12 = new Set(getSortedFusion(S.rankSort).slice(0, 12).map((x) => x.rid));
+    labels = regions.map((r) => {
+      if (!r.c) return '';
+      const f = S.fusionByRid.get(r.id);
+      if (!f) return '';
+      const show = S.ovSido
+        ? (f.sd === S.ovSido)
+        : (zoomFactor >= 1.7 || r.id === selectedRid || r.id === compareRid || top12.has(r.id));
+      if (!show) return '';
+      const val = getMetricValue(f, S.mapMetric);
+      const shortNm = f.name.replace(/시$|군$|구$/, '') || f.name;
+      const isSel = r.id === selectedRid;
+      return `<text class="sgg-map-lbl" x="${r.c[0].toFixed(1)}" y="${r.c[1].toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-size="${(isSel ? fontSize * 1.15 : fontSize).toFixed(1)}">${esc(shortNm)} ${val}</text>`;
+    }).join('');
+  }
+  return `<svg class="korea-svg" viewBox="${vx.toFixed(1)} ${vy.toFixed(1)} ${vw.toFixed(1)} ${vh.toFixed(1)}" aria-label="대한민국 229 시군구 통합 지도">${paths}${labels}</svg>`;
 }
 
 function renderLorenzSvg(lorenz) {
@@ -5489,11 +5721,21 @@ function renderRadarSvg(scores, cmpScores = null) {
 function renderSpotlightHtml(r, cmpReg = null) {
   const oppSum = r.bid.bidCnt + r.bid.preSpecCnt + r.bid.archCnt + r.bid.aptOppCnt;
   const q = r.quant || { newRatePct: 0, hhi: 0, hhiLabel: '-', lqCorp: 0, lqNew26: 0, blueOcean: 0 };
+  const nat = getFusionNationalStats();
+  const natRank = nat.rankMap.get(r.rid) || 1;
+  const topPct = Math.max(1, Math.round((natRank / Math.max(1, nat.totalN)) * 100));
+  const stg = getSggStrengthTag(r);
+  const vsAxes = [
+    { lbl: '🏢 기업 활력', v: r.scores.corp, avg: nat.avg.corp, c: '#4f46e5' },
+    { lbl: '🎯 입찰·인허가', v: r.scores.bid, avg: nat.avg.bid, c: '#d97706' },
+    { lbl: '🏪 상권 활력', v: r.scores.sbiz, avg: nat.avg.sbiz, c: '#059669' },
+    { lbl: '🏠 부동산·착공', v: r.scores.re, avg: nat.avg.re, c: '#e11d48' },
+  ];
   return `
     <div class="card-head">
       <div>
         <h2 class="card-title">⚡ ${esc(r.fullName)} — 360° 전문가 스캔</h2>
-        <p class="card-sub">${cmpReg ? `⚔️ 비교 중: <b style="color:var(--c-sbiz)">${esc(cmpReg.fullName)}</b> (점선 레이더)` : '기업 · 입찰 · 상권 · 부동산 4대 데이터 + 퀀트 지표(HHI·LQ·블루오션)'}</p>
+        <p class="card-sub">${cmpReg ? `⚔️ 비교 중: <b style="color:var(--c-sbiz)">${esc(cmpReg.fullName)}</b> (점선 레이더)` : '전국 229 시군구 평균 대비 강약 · 4대 도메인 직관 진단'}</p>
       </div>
       <div style="display:flex;gap:5px;flex-wrap:wrap">
         <button id="btnPinCompare" class="btn btn-sm" type="button">${cmpReg ? '✕ 비교 해제' : '⚔️ 비교 고정'}</button>
@@ -5506,18 +5748,34 @@ function renderSpotlightHtml(r, cmpReg = null) {
     <div class="fusion-hero">
       <div>
         <div style="font-size:11.5px;font-weight:700;color:var(--muted)">4-WAY 융합 기회 종합지수 (${esc(STRATEGY_PRESETS[S.opts.preset]?.label || '커스텀 가중치')})</div>
-        <div style="display:flex;align-items:baseline;gap:8px;margin:4px 0 8px;flex-wrap:wrap">
+        <div style="display:flex;align-items:baseline;gap:6px;margin:4px 0 8px;flex-wrap:wrap">
           <span class="fusion-score-big">${r.scores.total}</span>
           <span style="font-size:13px;font-weight:700;color:var(--muted)">/ 100점</span>
-          <span class="tag ${r.scores.total >= 80 ? 'tag-corp' : r.scores.total >= 65 ? 'tag-sbiz' : 'tag-gray'}">
-            ${r.scores.total >= 80 ? 'S등급 초핵심' : r.scores.total >= 65 ? 'A등급 유망' : 'B등급 성장'}
-          </span>
+          <span class="tag tag-corp" style="font-weight:800">🏆 전국 ${natRank}위 / ${nat.totalN} (상위 ${topPct}%)</span>
+          <span class="tag ${stg.cls}">${stg.txt}</span>
         </div>
         <div style="font-size:12px;color:var(--text-2);line-height:1.55">
           법인 <b>${fmt(r.corp.cnt)}사</b> · 소상공인 <b>${fmt(r.sbiz.cnt)}개</b>(2026 <b>+${fmt(r.sbiz.new2026)}</b>) · 입찰/인허가 <b>${fmt(oppSum)}건</b> · 청약/착공 <b>${fmt(r.re.aptCnt + r.re.remndrCnt + r.re.startCnt)}건</b>
         </div>
       </div>
       <div style="display:flex;justify-content:center">${renderRadarSvg(r.scores, cmpReg?.scores || null)}</div>
+    </div>
+
+    <div class="sgg-vs-avg" title="빨간 세로선 = 전국 229 시군구 평균 점수">
+      ${vsAxes.map((ax) => {
+        const diff = ax.v - ax.avg;
+        return `
+        <div class="sgg-vs-item">
+          <div class="sgg-vs-head">
+            <span>${ax.lbl}</span>
+            <span style="color:${diff >= 0 ? ax.c : 'var(--muted)'}">${ax.v}점 <span style="font-size:10px">(${diff >= 0 ? `평균+${diff}▲` : `평균${diff}▼`})</span></span>
+          </div>
+          <div class="sgg-vs-track">
+            <div class="sgg-vs-fill" style="width:${Math.min(100, Math.max(4, ax.v))}%;background:${ax.c}"></div>
+            <div class="sgg-avg-tick" style="left:${Math.min(98, Math.max(2, ax.avg))}%" title="전국 평균 ${ax.avg}점"></div>
+          </div>
+        </div>`;
+      }).join('')}
     </div>
 
     ${S.opts.showQuantBadges ? `

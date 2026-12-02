@@ -4604,15 +4604,17 @@ async function unlockAndBoot(key) {
   $('cntRe').textContent = fmt((reObj.listings?.length || 0) + (reObj.starts?.length || 0) + (reObj.complexes?.length || 0));
   $('brandMeta').textContent = `법인 ${fmt(core.stats.corpCount)} · 상가 ${fmt(core.stats.sbizCount)} · 입찰 ${fmt(S.opps.length)} · 인허가 ${fmt(S.vault?.stats?.seedmapCount || 0)}`;
 
-  // Apply URL deep link (?tab=bid|sbiz|seedmap|corp|realestate|hub) or Buyer Admin configured startTab
+  // Apply URL deep link (?tab=bid|sbiz|seedmap|corp|realestate|apttrade|jobs|hub) or Buyer Admin configured startTab
   const urlTab = new URLSearchParams(location.search).get('tab');
   const buyerStartTab = S.isBuyerMode ? loadBuyerState(S.tenantId).startTab : '';
-  const initTab = (urlTab && ['overview', 'corp', 'bid', 'sbiz', 'seedmap', 'realestate', 'hub'].includes(urlTab))
+  const initTab = (urlTab && ['overview', 'corp', 'bid', 'sbiz', 'seedmap', 'realestate', 'apttrade', 'jobs', 'hub'].includes(urlTab))
     ? urlTab
     : (buyerStartTab && S.admin?.tabs?.[buyerStartTab] ? buyerStartTab : '');
   if (initTab) {
     S.tab = initTab;
     document.querySelectorAll('[data-tab]').forEach((el) => el.classList.toggle('active', el.dataset.tab === initTab));
+    const activeMob = document.querySelector(`#mobileNav [data-tab="${initTab}"]`);
+    if (activeMob) setTimeout(() => activeMob.scrollIntoView({ behavior: 'auto', inline: 'center', block: 'nearest' }), 50);
   }
 
   // Enrich all loaded opportunities with accurate 229-sigungu rid & WGS84 coords
@@ -4843,6 +4845,10 @@ function switchTab(tab) {
   document.querySelectorAll('[data-tab]').forEach((el) => {
     el.classList.toggle('active', el.dataset.tab === tab);
   });
+  const activeMob = document.querySelector(`#mobileNav [data-tab="${tab}"]`);
+  if (activeMob && activeMob.offsetParent !== null) {
+    activeMob.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+  }
   window.scrollTo({ top: 0, behavior: 'instant' });
   renderCurrentTab();
 }
@@ -15053,27 +15059,43 @@ function wireOmniSearch() {
       }
     }
 
-    if (!regions.length && !opps.length && !reItems.length && !corps.length && !sbizHits.length && !seedHits.length) {
-      drop.innerHTML = `<div style="padding:14px;text-align:center;color:var(--muted);font-size:12.5px">'${esc(rawQ)}'에 대한 통합 검색 결과가 없습니다.</div>`;
-      drop.classList.remove('hidden');
-      return;
-    }
+    const allowApt = allow.apttrade !== false;
+    const allowJobs = allow.jobs !== false;
+    const quickCrossHtml = (allowApt || allowJobs) ? `
+      <div class="omni-group-title"><span>⚡ 실시간 API 바로조회</span><span>바로이동</span></div>
+      ${allowApt ? `<div class="omni-item" data-omni-apt="${esc(rawQ.trim())}"><div class="omni-item-main"><div class="omni-item-title">🏢 아파트 실거래가에서 '${esc(rawQ.trim())}' 조회</div><div class="omni-item-sub">국토부 실거래가 API · 단지명·법정동 실시간 필터</div></div><span class="tag tag-re">실거래</span></div>` : ''}
+      ${allowJobs ? `<div class="omni-item" data-omni-job="${esc(rawQ.trim())}"><div class="omni-item-main"><div class="omni-item-title">💼 채용·일자리 & 9대 포털에서 '${esc(rawQ.trim())}' 검색</div><div class="omni-item-sub">고용24·공공채용 + 사람인·인크루트·잡코리아 키워드 연동</div></div><span class="tag tag-corp">채용</span></div>` : ''}
+    ` : '';
 
-    drop.innerHTML = `
-      ${regions.length ? `<div class="omni-group-title"><span>⚡ 360° 시군구 통합분석</span><span>${regions.length}</span></div>
-        ${regions.map((r) => `<div class="omni-item" data-omni-rid="${r.rid}"><div class="omni-item-main"><div class="omni-item-title">${esc(r.fullName)}</div><div class="omni-item-sub">법인 ${fmt(r.corp.cnt)} · 상가 ${fmt(r.sbiz.cnt)} · 통합 ${r.scores.total}점</div></div><span class="tag tag-corp">360°</span></div>`).join('')}` : ''}
-      ${seedHits.length ? `<div class="omni-group-title"><span>🌱 신규인허가 씨드맵</span><span>${seedHits.length}</span></div>
-        ${seedHits.map((s) => `<div class="omni-item" data-omni-seed="${s.idx}"><div class="omni-item-main"><div class="omni-item-title">${esc(s.r[1])}</div><div class="omni-item-sub">${esc(s.cat)} · 인허가 ${esc(s.r[4] || '-')} · ${esc(s.r[12])}</div></div><span class="tag tag-seed">${s.r[15]}점</span></div>`).join('')}` : ''}
-      ${corps.length ? `<div class="omni-group-title"><span>🏢 기업분석</span><span>${S.corpLoaded ? '12만 전체' : '대표기업'}</span></div>
-        ${corps.map((c) => `<div class="omni-item" data-omni-corp="${c.idx}" data-omni-q="${esc(c.name)}"><div class="omni-item-main"><div class="omni-item-title">${esc(c.name)}</div><div class="omni-item-sub">${esc(c.sub || '')}</div></div><span class="tag tag-corp">기업</span></div>`).join('')}` : ''}
-      ${sbizHits.length ? `<div class="omni-group-title"><span>🏪 소상공인 상가</span><span>${sbizHits.length}</span></div>
-        ${sbizHits.map((h) => `<div class="omni-item" data-omni-sbiz="${esc(h.slug)}|${h.st.lat}|${h.st.lon}|${esc(h.st.name)}"><div class="omni-item-main"><div class="omni-item-title">${esc(h.st.name)} ${esc(h.st.branch)}</div><div class="omni-item-sub">${esc(h.st.l1)}·${esc(h.st.l3)} · ${esc(h.st.addr)}</div></div><span class="tag tag-sbiz">상가</span></div>`).join('')}` : ''}
-      ${opps.length ? `<div class="omni-group-title"><span>🎯 입찰·사전규격·인허가</span><span>${opps.length}</span></div>
-        ${opps.map((o) => `<div class="omni-item" data-omni-opp="${esc(o.id)}"><div class="omni-item-main"><div class="omni-item-title">${esc(o.title)}</div><div class="omni-item-sub">${esc(o.org)} · ${esc(o.region)}</div></div><span class="tag tag-bid">입찰</span></div>`).join('')}` : ''}
-      ${reItems.length ? `<div class="omni-group-title"><span>🏠 청약·신축분양</span><span>${reItems.length}</span></div>
-        ${reItems.map((l) => `<div class="omni-item" data-omni-re="${esc(l.name)}"><div class="omni-item-main"><div class="omni-item-title">${esc(l.name)}</div><div class="omni-item-sub">${esc(l.addr)} · ${esc(l.builder)}</div></div><span class="tag tag-re">청약</span></div>`).join('')}` : ''}
-    `;
+    if (!regions.length && !opps.length && !reItems.length && !corps.length && !sbizHits.length && !seedHits.length) {
+      drop.innerHTML = quickCrossHtml
+        ? `${quickCrossHtml}<div style="padding:10px 14px;text-align:center;color:var(--muted);font-size:11.5px">내장 DB 일치 항목은 없으며 위 실시간 API로 바로 조회할 수 있습니다.</div>`
+        : `<div style="padding:14px;text-align:center;color:var(--muted);font-size:12.5px">'${esc(rawQ)}'에 대한 통합 검색 결과가 없습니다.</div>`;
+    } else {
+      drop.innerHTML = `
+        ${regions.length ? `<div class="omni-group-title"><span>⚡ 360° 시군구 통합분석</span><span>${regions.length}</span></div>
+          ${regions.map((r) => `<div class="omni-item" data-omni-rid="${r.rid}"><div class="omni-item-main"><div class="omni-item-title">${esc(r.fullName)}</div><div class="omni-item-sub">법인 ${fmt(r.corp.cnt)} · 상가 ${fmt(r.sbiz.cnt)} · 통합 ${r.scores.total}점</div></div><span class="tag tag-corp">360°</span></div>`).join('')}` : ''}
+        ${seedHits.length ? `<div class="omni-group-title"><span>🌱 신규인허가 씨드맵</span><span>${seedHits.length}</span></div>
+          ${seedHits.map((s) => `<div class="omni-item" data-omni-seed="${s.idx}"><div class="omni-item-main"><div class="omni-item-title">${esc(s.r[1])}</div><div class="omni-item-sub">${esc(s.cat)} · 인허가 ${esc(s.r[4] || '-')} · ${esc(s.r[12])}</div></div><span class="tag tag-seed">${s.r[15]}점</span></div>`).join('')}` : ''}
+        ${corps.length ? `<div class="omni-group-title"><span>🏢 기업분석</span><span>${S.corpLoaded ? '12만 전체' : '대표기업'}</span></div>
+          ${corps.map((c) => `<div class="omni-item" data-omni-corp="${c.idx}" data-omni-q="${esc(c.name)}"><div class="omni-item-main"><div class="omni-item-title">${esc(c.name)}</div><div class="omni-item-sub">${esc(c.sub || '')}</div></div><span class="tag tag-corp">기업</span></div>`).join('')}` : ''}
+        ${sbizHits.length ? `<div class="omni-group-title"><span>🏪 소상공인 상가</span><span>${sbizHits.length}</span></div>
+          ${sbizHits.map((h) => `<div class="omni-item" data-omni-sbiz="${esc(h.slug)}|${h.st.lat}|${h.st.lon}|${esc(h.st.name)}"><div class="omni-item-main"><div class="omni-item-title">${esc(h.st.name)} ${esc(h.st.branch)}</div><div class="omni-item-sub">${esc(h.st.l1)}·${esc(h.st.l3)} · ${esc(h.st.addr)}</div></div><span class="tag tag-sbiz">상가</span></div>`).join('')}` : ''}
+        ${opps.length ? `<div class="omni-group-title"><span>🎯 입찰·사전규격·인허가</span><span>${opps.length}</span></div>
+          ${opps.map((o) => `<div class="omni-item" data-omni-opp="${esc(o.id)}"><div class="omni-item-main"><div class="omni-item-title">${esc(o.title)}</div><div class="omni-item-sub">${esc(o.org)} · ${esc(o.region)}</div></div><span class="tag tag-bid">입찰</span></div>`).join('')}` : ''}
+        ${reItems.length ? `<div class="omni-group-title"><span>🏠 청약·신축분양</span><span>${reItems.length}</span></div>
+          ${reItems.map((l) => `<div class="omni-item" data-omni-re="${esc(l.name)}"><div class="omni-item-main"><div class="omni-item-title">${esc(l.name)}</div><div class="omni-item-sub">${esc(l.addr)} · ${esc(l.builder)}</div></div><span class="tag tag-re">청약</span></div>`).join('')}` : ''}
+        ${quickCrossHtml}
+      `;
+    }
     drop.classList.remove('hidden');
+
+    drop.querySelectorAll('[data-omni-apt]').forEach((el) => el.addEventListener('click', () => {
+      drop.classList.add('hidden'); S.aptQ = el.dataset.omniApt; switchTab('apttrade');
+    }));
+    drop.querySelectorAll('[data-omni-job]').forEach((el) => el.addEventListener('click', () => {
+      drop.classList.add('hidden'); S.jobQ = el.dataset.omniJob; switchTab('jobs');
+    }));
 
     drop.querySelectorAll('[data-omni-sbiz]').forEach((el) => el.addEventListener('click', () => {
       drop.classList.add('hidden');
@@ -15303,7 +15325,7 @@ function openManualModal(tabKey = null) {
   $('manualModalTitle').textContent = `📖 ${brand} · ${isBuyer ? '사용자 실무 & 사내관리 매뉴얼' : '운영 · 사용 통합 매뉴얼'}`;
   $('manualModalSub').textContent = isBuyer
     ? `계약 패키지(${String(S.admin?.pkg || 'deluxe').toUpperCase()}) 맞춤 사용 안내 · 최초 동의 · 사내관리자 · FAQ`
-    : 'v34 최신 기준 · 4대 도메인 실무 사용법 · 마스터 7탭 운영 콘솔 · 직권제어 · 세무/국세청 API · FAQ';
+    : 'v54 최신 기준 · 6대 도메인(기업·입찰·상권·씨드맵·부동산/실거래·채용) · 21종 실시간 API · 관리자 콘솔 · FAQ';
 
   const userCards = [
     {
@@ -15361,8 +15383,18 @@ function openManualModal(tabKey = null) {
         </ul>`,
     },
     {
+      show: allow.seedmap !== false,
+      title: '6. 🌱 신규인허가 · 폐업공실 씨드맵 PRO (GPS 최단경로 TSP)',
+      tags: '씨드맵 신규인허가 폐업 공실 GPS 최단경로 TSP 동선 길찾기 건축물대장',
+      html: `
+        <ul>
+          <li>전국 LOCALDATA 20종 신규인허가 + 폐업공실 3구간(30/90/180일)을 지도에서 즉시 탐색하고 <code>🏗️ 건축물대장</code> 원클릭 조회.</li>
+          <li><b>📍 현위치 최단경로(TSP)</b>·반경 필터·<code>🧭 다음 방문지 길찾기</code>·빠른 메모 칩으로 현장 영업 동선을 자동 최적화.</li>
+        </ul>`,
+    },
+    {
       show: allow.realestate,
-      title: '6. 🏠 부동산·청약·착공·K-apt PRO',
+      title: '7. 🏠 부동산·청약·착공·K-apt PRO',
       tags: '부동산 청약 분양 착공 인허가 K-apt 가점',
       html: `
         <ul>
@@ -15370,12 +15402,32 @@ function openManualModal(tabKey = null) {
         </ul>`,
     },
     {
-      show: allow.hub,
-      title: '7. 🔌 API 실시간 진단 & 통합 파이프라인 CRM',
-      tags: 'API 진단 파이프라인 CRM CSV JSON 백업',
+      show: allow.apttrade !== false,
+      title: '8. 🏢 아파트 실거래가 PRO (국토부 RTMS 실시간 · 건축물대장 연동)',
+      tags: '아파트 실거래가 국토부 평당가 전용면적 거래유형 건축물대장 CSV',
       html: `
         <ul>
-          <li><b>🩺 10종 실시간 API 진단</b>으로 나라장터·브이월드·청약홈·소상공인·K-apt 연결 상태를 1클릭 점검.</li>
+          <li>전국 17시도 100+ 시군구 최근 1~3개월 국토부 실거래가 병렬 조회 + 면적(소형·국평·대형)·금액·연식·직거래·법인매수 필터.</li>
+          <li>개별 거래 클릭 시 19자리 PNU 자동 조합으로 <code>🏗️ 국토부 건축물대장</code> 표제부 즉시 조회 및 조건결과 CSV 출력.</li>
+        </ul>`,
+    },
+    {
+      show: allow.jobs !== false,
+      title: '9. 💼 채용·일자리 PRO (고용24·공공채용 + 사람인·인크루트 9대 포털)',
+      tags: '채용 일자리 고용24 사람인 인크루트 잡코리아 원티드 잡플래닛 취준생 신입 인턴 캘린더',
+      html: `
+        <ul>
+          <li><b>9대 포털 키워드 연동</b>: 검색창 키워드 입력 시 사람인·인크루트·잡코리아·원티드·캐치·고용24·잡알리오·잡플래닛·링커리어 검색 URL이 즉시 연동.</li>
+          <li><b>취준생 편의</b>: 신입·인턴/대기업/공기업/D-7 원클릭 프리셋, <code>☆ 관심 → ⭐ 관심 → 📝 지원완료</code> 체크(로컬 저장), <code>📅 마감 캘린더(.ics)</code> 저장 지원.</li>
+        </ul>`,
+    },
+    {
+      show: allow.hub,
+      title: '10. 🔌 21종 API 실시간 진단 & 통합 파이프라인 CRM',
+      tags: 'API 진단 21종 파이프라인 CRM 공장등록 건축HUB CSV JSON 백업',
+      html: `
+        <ul>
+          <li><b>🩺 21종 실시간 API 진단</b>으로 나라장터·브이월드·청약홈·국토부 실거래/건축HUB·산단공 공장등록·고용24·공공채용 연결 상태를 1클릭 점검.</li>
           <li>각 도메인에서 담은 영업 타깃을 <code>발굴 → 검토 → 제안 → 성사</code> 단계별로 관리하고 CSV/JSON으로 내보내기.</li>
         </ul>`,
     },

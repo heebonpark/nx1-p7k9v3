@@ -10,7 +10,7 @@
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" type="image/svg+xml" href="icons/icon.svg" />
   <link rel="stylesheet" href="vendor/leaflet.css" />
-  <link rel="stylesheet" href="styles.css?v=44" />
+  <link rel="stylesheet" href="styles.css?v=45" />
 </head>
 <body>
   <!-- ===== UNIFIED VAULT LOCK SCREEN ===== -->
@@ -21,15 +21,15 @@
         <img src="icons/icon.svg" alt="NexusOne PRO" />
         <div>
           <h1>넥서스원 PRO</h1>
-          <p>기업 · 입찰 · 상권 · 부동산 4대 도메인 융합 플랫폼</p>
+          <p>기업 · 입찰 · 상권 · 씨드맵 · 부동산/실거래 · 채용 통합 인텔리전스</p>
         </div>
       </div>
 
       <div class="lock-pills">
-        <div class="lock-pill">🏢 기업분석 (DART·연금)<b>120,028개 법인</b></div>
-        <div class="lock-pill">🏪 소상공인 상권지도<b>275.3만 전국 상가</b></div>
+        <div class="lock-pill">🏢 기업·채용 (DART·고용24)<b>120,028 법인 + 9대포털</b></div>
+        <div class="lock-pill">🏪 상권지도·신규인허가<b>275.3만 상가 + 씨드맵</b></div>
         <div class="lock-pill">🎯 입찰·사전규격·인허가<b>실시간 API + 건설 1.2만</b></div>
-        <div class="lock-pill">🏠 청약·분양가·착공<b>홈레이더 6종 API</b></div>
+        <div class="lock-pill">🏠 청약·실거래·건축HUB<b>국토부·청약홈 21종 API</b></div>
       </div>
 
       <form id="lockForm">
@@ -62,7 +62,7 @@
 
       <div class="omni-wrap">
         <span class="omni-icon">🔍</span>
-        <input id="omniInput" class="omni-input" type="search" placeholder="통합 크로스 검색: 지역(부평·강남·송파) · 기업명 · 입찰 · 상권 · 분양단지…" autocomplete="off" />
+        <input id="omniInput" class="omni-input" type="search" placeholder="통합 크로스 검색: 지역(부평·강남) · 기업명 · 입찰 · 상권 · 아파트 실거래 · 채용직무…" autocomplete="off" />
         <button id="omniClear" class="omni-clear hidden" type="button" title="검색어 지우기">✕</button>
         <div id="omniDrop" class="omni-dropdown hidden"></div>
       </div>
@@ -156,7 +156,7 @@
       <div class="drawer-head">
         <div>
           <h3 id="manualModalTitle" style="margin:0;font-size:16px;font-weight:800">📖 넥서스원 PRO · 운영 & 사용 통합 매뉴얼</h3>
-          <div id="manualModalSub" style="font-size:12px;color:var(--muted);margin-top:2px">v34 최신 기준 · 도메인별 실무 사용법 · 관리자 운영 절차 · FAQ</div>
+          <div id="manualModalSub" style="font-size:12px;color:var(--muted);margin-top:2px">v54 최신 기준 · 6대 도메인 실무 사용법 · 21종 실시간 API · 관리자 운영 · FAQ</div>
         </div>
         <button id="manualClose" class="icon-btn" type="button">✕</button>
       </div>
@@ -198,6 +198,6 @@
   <div id="toast" class="toast hidden"></div>
 
   <script src="vendor/leaflet.min.js"></script>
-  <script type="module" src="app.js?v=53"></script>
+  <script type="module" src="app.js?v=54"></script>
 </body>
 </html>

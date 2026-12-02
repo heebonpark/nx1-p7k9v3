@@ -434,20 +434,23 @@ table.data-table tbody tr:hover { background: var(--surface-2); }
   .toast { bottom: 76px; max-width: 90vw; text-align: center; }
 
   .mobile-nav {
-    display: flex; justify-content: space-around; align-items: stretch;
+    display: flex; justify-content: flex-start; align-items: stretch; gap: 2px;
     position: fixed; left: 0; right: 0; bottom: 0; z-index: 80;
     background: var(--surface); border-top: 1px solid var(--border);
-    padding: 6px 2px calc(6px + env(safe-area-inset-bottom));
+    padding: 6px 6px calc(6px + env(safe-area-inset-bottom));
     box-shadow: 0 -4px 16px rgba(15, 23, 42, 0.08);
+    overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: none;
+    scroll-snap-type: x proximity;
   }
+  .mobile-nav::-webkit-scrollbar { display: none; }
   .m-tab {
-    flex: 1; min-width: 0;
-    border: none; background: transparent; padding: 4px 1px;
+    flex: 0 0 auto; min-width: 58px; scroll-snap-align: center;
+    border: none; background: transparent; padding: 5px 6px; border-radius: 10px;
     display: flex; flex-direction: column; align-items: center; gap: 2px;
-    font-size: 9.8px; font-weight: 700; color: var(--muted); white-space: nowrap;
+    font-size: 10.5px; font-weight: 700; color: var(--muted); white-space: nowrap;
   }
   .m-tab .m-ico { font-size: 16px; line-height: 1.1; }
-  .m-tab.active { color: var(--c-accent); }
+  .m-tab.active { color: var(--c-accent); background: rgba(79, 70, 229, 0.09); }
 }
 .tag-seed { background: rgba(16, 185, 129, 0.14); color: #047857; }
 

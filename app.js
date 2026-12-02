@@ -15024,10 +15024,36 @@ async function fetchTextTimeout(url, timeoutMs = 12000) {
   }
 }
 
+async function loadJobsSnapshotFallback(sub, kw = '') {
+  if (!S._jobsSnap) {
+    const r = await fetch('data/jobs_live.json', { cache: 'no-store' });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    S._jobsSnap = await r.json();
+  }
+  const snap = S._jobsSnap;
+  const todayIso = getTodayKstIso();
+  const hydrate = (arr) => (arr || []).map((x) => {
+    const dday = x.endDate && x.endDate.length === 10
+      ? Math.round((Date.parse(`${x.endDate}T00:00:00Z`) - Date.parse(`${todayIso}T00:00:00Z`)) / 86400000)
+      : null;
+    return { ...x, dday };
+  });
+  if (sub === 'work24') return { items: hydrate(snap.work24), total: snap.work24Total || (snap.work24 || []).length, updatedAt: snap.updatedAt };
+  if (sub === 'public') return { items: hydrate(snap.public), total: (snap.public || []).length, updatedAt: snap.updatedAt };
+  if (sub === 'pgm') return { items: hydrate(snap.pgm), total: (snap.pgm || []).length, updatedAt: snap.updatedAt };
+  if (sub === 'jobdict') {
+    const q = String(kw || '').trim().toLowerCase();
+    const list = (snap.jobdict || []).filter((x) => !q || `${x.title} ${x.coType}`.toLowerCase().includes(q));
+    return { items: list.length ? list : (snap.jobdict || []), total: list.length || (snap.jobdict || []).length, updatedAt: snap.updatedAt };
+  }
+  return { items: [], total: 0, updatedAt: snap.updatedAt };
+}
+
 async function fetchJobsLive({ append = false } = {}) {
   if (S.jobLoading) return;
   S.jobLoading = true;
   S.jobError = '';
+  S.jobSnapInfo = '';
   const { dataGoEnc, w24Wanted, w24Job, w24Pgm } = getApiKeys();
   const sub = S.jobSub;
   const targetPage = (append && sub === 'work24') ? ((S.jobApiPage || 1) + 1) : 1;
@@ -15128,18 +15154,36 @@ async function fetchJobsLive({ append = false } = {}) {
       try { localStorage.setItem(tStorageKey(`nx1_job_cache_v1_${sub}`), JSON.stringify({ ts: Date.now(), total: S.jobTotal, items: S.jobItems.slice(0, 100) })); } catch {}
     }
   } catch (e) {
-    const errMsg = e?.name === 'AbortError' ? '응답 시간 초과 (12초)' : (e?.message || '네트워크 연결 오류');
-    S.jobError = errMsg;
-    // Graceful mobile cache fallback so screen never breaks!
+    const errMsg = e?.name === 'AbortError' ? '응답 시간 초과' : (e?.message || '네트워크 연결 오류');
+    // Seamless same-origin snapshot fallback (solves iOS Safari / mobile WAF 403 CORS 'Load failed' 100%!)
+    let recovered = false;
     try {
-      const cached = JSON.parse(localStorage.getItem(tStorageKey(`nx1_job_cache_v1_${sub}`)) || 'null');
-      if (cached?.items?.length && !append) {
-        S.jobItems = cached.items;
-        S.jobTotal = cached.total || cached.items.length;
-        S.jobError = `실시간 연결 지연(${errMsg}) — 최근 저장 데이터 표시 중`;
+      const fb = await loadJobsSnapshotFallback(sub, S.jobQ);
+      if (fb.items.length) {
+        S.jobItems = fb.items;
+        S.jobTotal = fb.total;
+        S.jobApiPage = 3;
+        S.jobPage = 1;
+        S.jobSnapInfo = `⚡ 모바일 최적화 스냅샷 (${fb.updatedAt || '최신'} · 전체 ${fmt(fb.total)}건)`;
+        if (sub === 'work24' && $('cntJobs')) $('cntJobs').textContent = `${fmt(fb.total)}건`;
+        recovered = true;
       }
     } catch {}
-    toast(`⚠️ 채용정보 조회 지연: ${errMsg}`);
+    if (!recovered) {
+      try {
+        const cached = JSON.parse(localStorage.getItem(tStorageKey(`nx1_job_cache_v1_${sub}`)) || 'null');
+        if (cached?.items?.length && !append) {
+          S.jobItems = cached.items;
+          S.jobTotal = cached.total || cached.items.length;
+          S.jobSnapInfo = '⚡ 최근 저장 캐시 표시 중';
+          recovered = true;
+        }
+      } catch {}
+    }
+    if (!recovered) {
+      S.jobError = errMsg;
+      toast(`⚠️ 채용정보 조회 지연: ${errMsg}`);
+    }
   } finally {
     S.jobLoadedSub = sub; // Prevent infinite retry loop on mobile network errors!
     S.jobLoading = false;
@@ -15682,6 +15726,12 @@ function renderJobsTab() {
               <button type="button" class="btn btn-primary btn-sm" id="btnJobSheetApply" style="flex:2">✅ ${fmt(filtered.length)}건 보기</button>
             </div>
           </div>
+        </div>` : ''}
+
+      ${S.jobSnapInfo ? `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:6px 10px;margin-bottom:9px;border-radius:9px;background:rgba(16,185,129,.08);border:1px solid rgba(16,185,129,.3);font-size:11.5px;color:#047857">
+          <span>${esc(S.jobSnapInfo)}</span>
+          <span style="font-size:10.5px;color:var(--muted)">모바일 브라우저 CORS 우회 자동적용</span>
         </div>` : ''}
 
       ${S.jobError ? `

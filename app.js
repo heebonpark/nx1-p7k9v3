@@ -3837,12 +3837,15 @@ const S = {
   // Bid filters & v8~v15 Early-Detection Radar GIS Map + Practical Suite state
   bidSub: 'map', bidQ: '', bidStage: '', bidField: '', bidUrgency: '', bidBudgetMin: 0, bidSd: '', bidPage: 1,
   onbid: {
-    prptDivCd: '0007', pvctTrgtYn: 'N', dspsFilter: '', halfOnly: false, maxRatio: 100, maxPriceEok: 0, trackedOnly: false, sort: 'ratio',
+    prptDivCd: '0007', pvctTrgtYn: 'N', dspsFilter: '', halfOnly: false, maxRatio: 100, maxPriceEok: 0,
+    minPy: 0, maxPy: 0, pyPreset: '', trackedOnly: false, sort: 'ratio',
+    viewMode: window.innerWidth > 900 ? 'split' : 'cards', mapBase: 'vbase', showViz: true,
     sdnm: '서울특별시', sggnm: '강남구', q: '', page: 1, pageSize: 20,
     totalAll: 0, totalFiltered: 0, items: [],
     usgCodes: [], usgTop: '10000', showUsgTree: false,
     loading: false, loaded: false, snapInfo: '',
     selectedKey: '', cltrMngNo: '', pbctCdtnNo: '', dtlLoading: false, dtlData: null, dtlMsg: '', dtlItem: null,
+    leafletMap: null, leafletLayer: null, geoCache: {},
   },
   bidHideCancelled: true, bidMyKwOnly: false, bidMyBizOnly: false,
   bidFilterOpen: window.innerWidth > 820,
@@ -4615,15 +4618,16 @@ async function unlockAndBoot(key) {
   // Apply URL deep link (?tab=bid|sbiz|seedmap|corp|realestate|apttrade|jobs|hub) or Buyer Admin configured startTab
   const urlTab = new URLSearchParams(location.search).get('tab');
   const buyerStartTab = S.isBuyerMode ? loadBuyerState(S.tenantId).startTab : '';
-  const initTab = (urlTab && ['overview', 'corp', 'bid', 'sbiz', 'seedmap', 'realestate', 'apttrade', 'jobs', 'hub'].includes(urlTab))
-    ? urlTab
+  const urlSub = new URLSearchParams(location.search).get('sub');
+  const resolvedUrlTab = (urlTab === 'bid' && urlSub === 'onbid') ? 'onbid' : urlTab;
+  const initTab = (resolvedUrlTab && ['overview', 'corp', 'bid', 'onbid', 'sbiz', 'seedmap', 'realestate', 'apttrade', 'jobs', 'hub'].includes(resolvedUrlTab))
+    ? resolvedUrlTab
     : (buyerStartTab && S.admin?.tabs?.[buyerStartTab] ? buyerStartTab : '');
   if (initTab) {
     S.tab = initTab;
     document.querySelectorAll('[data-tab]').forEach((el) => el.classList.toggle('active', el.dataset.tab === initTab));
   }
-  const urlSub = new URLSearchParams(location.search).get('sub');
-  if (S.tab === 'bid' && urlSub && ['map', 'opps', 'builders', 'onbid'].includes(urlSub)) {
+  if (S.tab === 'bid' && urlSub && ['map', 'opps', 'builders'].includes(urlSub)) {
     S.bidSub = urlSub;
   }
 
@@ -4903,9 +4907,14 @@ function renderCurrentTab() {
     S.seedLeafletMap = safeDestroyLeafletMap(S.seedLeafletMap);
     S.seedLeafletLayer = null;
   }
+  if (S.tab !== 'onbid' && S.onbid?.leafletMap) {
+    S.onbid.leafletMap = safeDestroyLeafletMap(S.onbid.leafletMap);
+    S.onbid.leafletLayer = null;
+  }
   if (S.tab === 'overview') renderOverview();
   else if (S.tab === 'corp') renderCorpTab();
   else if (S.tab === 'bid') renderBidTab();
+  else if (S.tab === 'onbid') renderOnbidTab();
   else if (S.tab === 'sbiz') renderSbizTab();
   else if (S.tab === 'seedmap') renderSeedmapTab();
   else if (S.tab === 'realestate') renderRealEstateTab();
@@ -5304,12 +5313,11 @@ function openWatchAlertModal() {
         b.addEventListener('click', () => {
           const [sd, sgg] = b.dataset.dwWOnbid.split('|');
           closeDrawer();
-          S.bidSub = 'onbid';
           S.onbid.sdnm = ONBID_SIDO_SHORT_TO_FULL[sd] || sd || '';
           S.onbid.sggnm = sgg || '';
           S.onbid.page = 1;
           S.onbid.loaded = false;
-          switchTab('bid');
+          switchTab('onbid');
         });
       });
       $('drawerBody')?.querySelectorAll('[data-dw-w-apt]').forEach((b) => {
@@ -5335,7 +5343,7 @@ function openWatchAlertModal() {
         if (S.tab === 'overview') renderOverview();
         else if (S.tab === 'apttrade') renderAptTradeTab();
         else if (S.tab === 'jobs') renderJobsTab();
-        else if (S.tab === 'bid' && S.bidSub === 'onbid') renderBidOnbidBody();
+        else if (S.tab === 'onbid') renderOnbidTab();
         closeDrawer();
       });
       $('btnDwWatchKakao')?.addEventListener('click', () => {
@@ -7596,18 +7604,18 @@ function renderBidTab() {
     <div class="card">
       <div class="card-head">
         <div>
-          <h2 class="card-title">🎯 공동주택 · 관공서 입찰 & 캠코 온비드 공매 PRO</h2>
-          <p class="card-sub">카톡 알림봇 동일 실시간 소스(나라장터 02 · 사전규격 ao · 청약홈) + 캠코 차세대 온비드(공매 15,494건 · 422종 코드 · 상세입찰) · K-apt · 건설사 12,198사</p>
+          <h2 class="card-title">🎯 공동주택 · 관공서 입찰 & 조기포착 레이더 PRO</h2>
+          <p class="card-sub">카톡 알림봇 동일 실시간 소스(나라장터 02 · 사전규격 ao · 청약홈) + 국토부 건축인허가 · K-apt · 건설사 12,198사</p>
         </div>
         <div class="chips nx-swipe-chips">
           <button class="chip ${S.bidSub === 'map' ? 'active' : ''}" data-bid-sub="map">🗺️ 조기포착·입찰 지도 (${fmt(S.opps.length)})</button>
           <button class="chip ${S.bidSub === 'opps' ? 'active' : ''}" data-bid-sub="opps">📋 전체 리스트</button>
-          <button class="chip ${S.bidSub === 'onbid' ? 'active' : ''}" data-bid-sub="onbid">🏛️ 캠코 온비드 공매 (${S.onbid.totalAll ? fmt(S.onbid.totalAll) : '실시간'})</button>
           <button class="chip ${S.bidSub === 'builders' ? 'active' : ''}" data-bid-sub="builders">🏗️ 건설·시설사 (${fmt(S.core.stats.builderCount)}사)</button>
+          <button class="chip" id="btnJumpOnbidTab" style="background:#fff7ed;color:#c2410c;border-color:#fed7aa">🏛️ 캠코 온비드 공매 전용탭 ↗</button>
         </div>
       </div>
 
-      ${S.bidSub !== 'builders' && S.bidSub !== 'onbid' ? `
+      ${S.bidSub !== 'builders' ? `
         <div class="bid-sync-bar">
           <span>${syncTxt}</span>
           <div style="display:flex;gap:6px;flex-wrap:wrap">
@@ -7648,9 +7656,9 @@ function renderBidTab() {
     toast(`📥 조건 필터 결과 ${fmt(list.length)}건 CSV 다운로드 완료!`);
   });
 
+  $('btnJumpOnbidTab')?.addEventListener('click', () => switchTab('onbid'));
   if (S.bidSub === 'map') renderBidMapWorkspace();
   else if (S.bidSub === 'opps') renderBidOppsBody();
-  else if (S.bidSub === 'onbid') renderBidOnbidBody();
   else renderBidBuildersBody();
 }
 
@@ -9683,7 +9691,7 @@ function openOppDrawer(o) {
   });
 }
 
-// ===== v65 한국자산관리공사(캠코) 차세대 온비드 공매 PRO 엔진 (OnbidRlstListSrvc2 + OnbidCltrBidDtlSrvc2 + OnbidCodeSrvc) =====
+// ===== v67 한국자산관리공사(캠코) 차세대 온비드 공매 PRO — 완전 독립 최상위 탭 (지도·4종 시각화·지역/평수 사전설정·이슈알림) =====
 const ONBID_SIDO_LIST = [
   '', '서울특별시', '경기도', '인천광역시', '부산광역시', '대구광역시', '대전광역시', '광주광역시', '울산광역시',
   '세종특별자치시', '강원특별자치도', '충청북도', '충청남도', '전북특별자치도', '전라남도', '경상북도', '경상남도', '제주특별자치도',
@@ -9701,6 +9709,16 @@ const ONBID_PRPT_TABS = [
   { cd: '0008', label: '🏦 수탁재산' },
   { cd: '0005', label: '📦 기타일반재산' },
 ];
+const ONBID_PY_PRESETS = [
+  { id: '', label: '전체 평수', min: 0, max: 0 },
+  { id: 's15', label: '~15평 소형', min: 0.1, max: 15 },
+  { id: 'm30', label: '15~30평 중소형', min: 15, max: 30 },
+  { id: 'm50', label: '30~50평 중대형', min: 30, max: 50 },
+  { id: 'l100', label: '50~100평 대형', min: 50, max: 100 },
+  { id: 'xl', label: '100평+ 초대형/토지', min: 100, max: 0 },
+];
+const ONBID_TRACK_KEY = 'nx1_onbid_track_v1';
+const ONBID_SAVED_OPT_KEY = 'nx1_onbid_saved_opts_v2';
 
 function fmtWonEok(won) {
   const n = Number(String(won || 0).replace(/[^\d.-]/g, '')) || 0;
@@ -9713,19 +9731,104 @@ function fmtWonEok(won) {
   if (n >= 10000) return `${fmt(Math.round(n / 10000))}만원`;
   return `${fmt(n)}원`;
 }
-
+function fmtWonShort(won) {
+  const n = Number(String(won || 0).replace(/[^\d.-]/g, '')) || 0;
+  if (!n) return '-';
+  if (n >= 100000000) return `${(n / 100000000).toFixed(1)}억`;
+  if (n >= 10000) return `${Math.round(n / 10000)}만`;
+  return `${n}원`;
+}
 function fmtOnbidDt(raw) {
   const s = String(raw || '').replace(/\D/g, '');
   if (s.length >= 12) return `${s.slice(0, 4)}.${s.slice(4, 6)}.${s.slice(6, 8)} ${s.slice(8, 10)}:${s.slice(10, 12)}`;
   if (s.length >= 8) return `${s.slice(0, 4)}.${s.slice(4, 6)}.${s.slice(6, 8)}`;
   return raw || '-';
 }
-
 function calcOnbidRatio(item) {
   const apsl = Number(item.apslEvlAmt || 0);
   const low = Number(String(item.lowstBidPrcIndctCont || 0).replace(/[^\d]/g, '')) || 0;
   if (apsl > 0 && low > 0) return Math.round((low / apsl) * 100);
   return 0;
+}
+function calcOnbidPyeong(item) {
+  const sq = Number(item.bldSqms || 0) > 0 ? Number(item.bldSqms) : Number(item.landSqms || 0);
+  return sq > 0 ? +(sq / 3.3058).toFixed(1) : 0;
+}
+function getOnbidDaysLeft(raw) {
+  const s = String(raw || '').replace(/\D/g, '');
+  if (s.length < 8) return 999;
+  const d = new Date(`${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}T17:00:00+09:00`);
+  if (Number.isNaN(d.getTime())) return 999;
+  return Math.ceil((d.getTime() - Date.now()) / 86400000);
+}
+function loadOnbidTrackMap() {
+  try { return JSON.parse(localStorage.getItem(ONBID_TRACK_KEY) || '{}'); } catch { return {}; }
+}
+function saveOnbidTrackMap(map) {
+  try { localStorage.setItem(ONBID_TRACK_KEY, JSON.stringify(map)); } catch {}
+}
+function cycleOnbidTrack(item) {
+  const map = loadOnbidTrackMap();
+  const key = `${item.cltrMngNo}|${item.pbctCdtnNo}`;
+  const next = ((map[key]?.status || 0) + 1) % 3;
+  if (next === 0) {
+    delete map[key];
+    toast('관심 진행함에서 해제했습니다.');
+  } else {
+    map[key] = {
+      status: next, cltrMngNo: item.cltrMngNo, pbctCdtnNo: item.pbctCdtnNo,
+      title: item.onbidCltrNm || '', low: item.lowstBidPrcIndctCont || 0,
+      ratio: calcOnbidRatio(item), endDt: item.cltrBidEndDt || '',
+      updatedAt: new Date().toISOString().slice(0, 10),
+    };
+    toast(next === 1 ? '⭐ [검토중] 진행함에 저장했습니다!' : '📝 [입찰준비] 단계로 전환했습니다!');
+  }
+  saveOnbidTrackMap(map);
+}
+function loadSavedOnbidOpts() {
+  try { return JSON.parse(localStorage.getItem(ONBID_SAVED_OPT_KEY) || 'null'); } catch { return null; }
+}
+function saveCurrentOnbidOpts(ob) {
+  const payload = {
+    prptDivCd: ob.prptDivCd, pvctTrgtYn: ob.pvctTrgtYn, dspsFilter: ob.dspsFilter,
+    maxRatio: ob.maxRatio, maxPriceEok: ob.maxPriceEok, minPy: ob.minPy, maxPy: ob.maxPy, pyPreset: ob.pyPreset,
+    sdnm: ob.sdnm, sggnm: ob.sggnm, q: ob.q, sort: ob.sort,
+  };
+  try { localStorage.setItem(ONBID_SAVED_OPT_KEY, JSON.stringify(payload)); } catch {}
+  toast('💾 사전 설정(지역·평수·최저가율·금액)이 저장되었습니다! 다음 접속 시 자동 적용됩니다.');
+}
+function downloadOnbidIcs(item) {
+  const endRaw = String(item.cltrBidEndDt || '').replace(/\D/g, '');
+  const dt = endRaw.length >= 12 ? `${endRaw.slice(0, 8)}T${endRaw.slice(8, 12)}00` : `${new Date().toISOString().slice(0, 10).replace(/-/g, '')}T170000`;
+  const summary = `[온비드 마감] ${item.cltrMngNo || ''} ${(item.onbidCltrNm || '').slice(0, 35)}`;
+  const desc = `물건관리번호: ${item.cltrMngNo || ''} / 공매조건: #${item.pbctCdtnNo || ''} / 최저입찰가: ${fmtWonEok(item.lowstBidPrcIndctCont)} (감정가대비 ${calcOnbidRatio(item)}%)`;
+  const ics = [
+    'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//NexusOne PRO//OnBid//KO', 'BEGIN:VEVENT',
+    `DTSTART;TZID=Asia/Seoul:${dt}`, `DTEND;TZID=Asia/Seoul:${dt}`,
+    `SUMMARY:${summary}`, `DESCRIPTION:${desc}`,
+    'URL:https://www.onbid.co.kr/op/cta/cltrdtl/collateralRealEstateList.do',
+    'END:VEVENT', 'END:VCALENDAR',
+  ].join('\r\n');
+  const blob = new Blob([ics], { type: 'text/calendar;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `onbid_${item.cltrMngNo || 'deadline'}.ics`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+  toast('📅 온비드 입찰 마감 캘린더(.ics) 다운로드 완료!');
+}
+function buildOnbidIssueText(ob, list) {
+  const top = list.slice(0, 5);
+  const superCnt = list.filter((x) => { const r = calcOnbidRatio(x); return r > 0 && r <= 30; }).length;
+  const halfCnt = list.filter((x) => { const r = calcOnbidRatio(x); return r > 0 && r <= 50; }).length;
+  return [
+    `🚨 [넥서스원 PRO 온비드 공매 이슈안내] ${ob.sdnm || '전국'} ${ob.sggnm || '전체'}`,
+    `• 조회건수: ${fmt(ob.totalFiltered)}건 (초급매 30%↓ ${superCnt}건 · 반값 50%↓ ${halfCnt}건)`,
+    '',
+    ...top.map((x, i) => `${i + 1}. [${x.cltrMngNo}] ${(x.onbidCltrNm || '').slice(0, 32)} | ${calcOnbidPyeong(x) ? calcOnbidPyeong(x) + '평 · ' : ''}최저 ${fmtWonEok(x.lowstBidPrcIndctCont)} (${calcOnbidRatio(x)}%)`),
+    '',
+    '👉 바로 확인: https://heebonpark.github.io/nx1-p7k9v3/?v=67&tab=onbid',
+  ].join('\n');
 }
 
 let _onbidSnapCache = null;
@@ -9737,7 +9840,6 @@ async function loadOnbidSnapshotFallback() {
   }
   return _onbidSnapCache;
 }
-
 async function fetchOnbidJsonTimeout(url, timeoutMs = 12000) {
   const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
   const t = ac ? setTimeout(() => ac.abort(), timeoutMs) : null;
@@ -9754,17 +9856,13 @@ async function fetchOnbidData({ force = false } = {}) {
   const ob = S.onbid;
   if (ob.loading) return;
   ob.loading = true;
-  if (S.tab === 'bid' && S.bidSub === 'onbid') renderBidOnbidBody();
+  if (S.tab === 'onbid') renderOnbidTab();
 
   try {
     const { dataGoEnc } = getApiKeys();
     const qs = [
-      `serviceKey=${dataGoEnc}`,
-      `pageNo=${ob.page}`,
-      `numOfRows=${ob.pageSize}`,
-      'resultType=json',
-      `prptDivCd=${encodeURIComponent(ob.prptDivCd || '0007')}`,
-      `pvctTrgtYn=${encodeURIComponent(ob.pvctTrgtYn || 'N')}`,
+      `serviceKey=${dataGoEnc}`, `pageNo=${ob.page}`, `numOfRows=${ob.pageSize}`,
+      'resultType=json', `prptDivCd=${encodeURIComponent(ob.prptDivCd || '0007')}`, `pvctTrgtYn=${encodeURIComponent(ob.pvctTrgtYn || 'N')}`,
     ];
     if (ob.sdnm) qs.push(`lctnSdnm=${encodeURIComponent(ob.sdnm)}`);
     if (ob.sggnm.trim()) qs.push(`lctnSggnm=${encodeURIComponent(ob.sggnm.trim())}`);
@@ -9786,7 +9884,6 @@ async function fetchOnbidData({ force = false } = {}) {
     ob.totalFiltered = Number(listRes?.body?.totalCount || arr.length);
     if (allRes?.body?.totalCount) ob.totalAll = Number(allRes.body.totalCount);
     else if (!ob.sdnm && !ob.sggnm.trim()) ob.totalAll = ob.totalFiltered;
-
     if (usgRes?.body?.items?.item) {
       const uRaw = usgRes.body.items.item;
       ob.usgCodes = Array.isArray(uRaw) ? uRaw : [uRaw];
@@ -9813,7 +9910,8 @@ async function fetchOnbidData({ force = false } = {}) {
     }
   } finally {
     ob.loading = false;
-    if (S.tab === 'bid' && S.bidSub === 'onbid') renderBidOnbidBody();
+    if ($('cntOnbid') && ob.totalAll) $('cntOnbid').textContent = ob.totalAll >= 10000 ? `${(ob.totalAll / 10000).toFixed(1)}만` : fmt(ob.totalAll);
+    if (S.tab === 'onbid') renderOnbidTab();
   }
 }
 
@@ -9832,7 +9930,7 @@ async function fetchOnbidBidDetail(cltrMngNo, pbctCdtnNo, itemMeta = null) {
   ob.dtlLoading = true;
   ob.dtlData = null;
   ob.dtlMsg = '';
-  renderBidOnbidBody();
+  if (S.tab === 'onbid') renderOnbidTab();
 
   try {
     const { dataGoEnc } = getApiKeys();
@@ -9851,12 +9949,211 @@ async function fetchOnbidBidDetail(cltrMngNo, pbctCdtnNo, itemMeta = null) {
     ob.dtlMsg = `⚠️ 온비드 상세조회 오류: ${e.message || '네트워크 확인'}`;
   } finally {
     ob.dtlLoading = false;
-    if (S.tab === 'bid' && S.bidSub === 'onbid') {
-      renderBidOnbidBody();
+    if (S.tab === 'onbid') {
+      renderOnbidTab();
       const box = $('onbidDetailPreviewBox');
       if (box) box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     }
   }
+}
+
+function getOnbidFallbackCoord(item, idx) {
+  const sgg = String(item.lctnSggnm || '').trim();
+  const sd = String(item.lctnSdnm || '').trim();
+  const regs = S.fusion?.regions || [];
+  let base = regs.find((r) => sgg && r.name === sgg && (!sd || sd.startsWith(r.sidoShort || '') || r.sidoName === sd));
+  if (!base && sgg) base = regs.find((r) => r.name.includes(sgg) || sgg.includes(r.name));
+  if (!base && sd) base = regs.find((r) => r.sidoName === sd || sd.startsWith(r.sidoShort || ''));
+  const lat0 = base?.lat || 37.5172;
+  const lng0 = base?.lng || 127.0473;
+  // Deterministic spiral jitter from cltrMngNo so pins never stack on one pixel
+  const seedStr = String(item.cltrMngNo || idx);
+  let h = 2166136261;
+  for (let i = 0; i < seedStr.length; i++) { h ^= seedStr.charCodeAt(i); h = Math.imul(h, 16777619); }
+  const angle = ((h >>> 0) % 360) * (Math.PI / 180);
+  const rad = 0.004 + (((h >>> 8) % 100) / 100) * 0.018;
+  return { lat: lat0 + Math.sin(angle) * rad * 0.78, lng: lng0 + Math.cos(angle) * rad, approx: true };
+}
+
+function mountOnbidMap(list) {
+  const el = $('onbidMapCanvas');
+  const ob = S.onbid;
+  if (!el || typeof L === 'undefined') return;
+  if (ob.leafletMap) {
+    ob.leafletMap = safeDestroyLeafletMap(ob.leafletMap);
+    ob.leafletLayer = null;
+  }
+  const map = L.map(el, { zoomControl: true, attributionControl: false }).setView([37.5172, 127.0473], 12);
+  ob.leafletMap = map;
+  const tileUrl = ob.mapBase === 'vsat'
+    ? 'https://xdworld.vworld.kr/2d/Satellite/service/{z}/{x}/{y}.jpeg'
+    : 'https://xdworld.vworld.kr/2d/Base/service/{z}/{x}/{y}.png';
+  L.tileLayer(tileUrl, { maxZoom: 19, crossOrigin: true }).addTo(map);
+  if (ob.mapBase === 'vsat') {
+    L.tileLayer('https://xdworld.vworld.kr/2d/Hybrid/service/{z}/{x}/{y}.png', { maxZoom: 19, crossOrigin: true }).addTo(map);
+  }
+  const layer = L.layerGroup().addTo(map);
+  ob.leafletLayer = layer;
+
+  const coords = [];
+  list.forEach((x, idx) => {
+    const key = `${x.cltrMngNo}|${x.pbctCdtnNo}`;
+    const pos = ob.geoCache[key] || getOnbidFallbackCoord(x, idx);
+    coords.push([pos.lat, pos.lng]);
+    const ratio = calcOnbidRatio(x);
+    const low = Number(String(x.lowstBidPrcIndctCont || 0).replace(/[^\d]/g, '')) || 0;
+    const bg = ratio > 0 && ratio <= 30 ? '#dc2626' : (ratio > 0 && ratio <= 50 ? '#ea580c' : (ratio > 0 && ratio <= 70 ? '#059669' : '#2563eb'));
+    const isSel = ob.selectedKey === key;
+    const py = calcOnbidPyeong(x);
+    const icon = L.divIcon({
+      className: 'nx-onbid-pin',
+      html: `<div style="background:${bg};color:#fff;font-size:11px;font-weight:800;padding:3px 7px;border-radius:999px;white-space:nowrap;border:${isSel ? '2.5px solid #fde047' : '1.5px solid #fff'};box-shadow:0 2px 8px rgba(15,23,42,0.35);transform:translate(-50%,-50%)">${fmtWonShort(low)}${ratio ? ` · ${ratio}%` : ''}</div>`,
+      iconSize: [0, 0],
+    });
+    const m = L.marker([pos.lat, pos.lng], { icon }).addTo(layer);
+    m.bindPopup(`
+      <div style="min-width:215px;font-family:inherit;line-height:1.4">
+        <div style="display:flex;gap:8px;align-items:center;margin-bottom:6px">
+          ${x.thnlImgUrlAdr ? `<img src="${esc(x.thnlImgUrlAdr)}" style="width:48px;height:48px;border-radius:8px;object-fit:cover;flex-shrink:0" onerror="this.style.display='none'" />` : ''}
+          <div>
+            <div style="font-size:10.5px;font-weight:800;color:#2563eb">${esc(x.cltrMngNo)} · ${esc(x.dspsMthodNm || '공매')}</div>
+            <div style="font-size:12px;font-weight:800;color:#0f172a">${esc((x.onbidCltrNm || '').slice(0, 42))}</div>
+          </div>
+        </div>
+        <div style="font-size:11.5px;color:#334155;margin-bottom:6px">
+          감정가 <b>${fmtWonEok(x.apslEvlAmt)}</b> → <b style="color:#059669">${fmtWonEok(low)}</b> ${ratio ? `<b style="color:#dc2626">(${ratio}%)</b>` : ''}<br/>
+          ${py ? `면적 <b>${py}평</b> · ` : ''}마감 ${fmtOnbidDt(x.cltrBidEndDt)}
+        </div>
+        <button type="button" onclick="window._nxOpenOnbidDtl('${esc(x.cltrMngNo)}','${esc(x.pbctCdtnNo)}')" style="width:100%;padding:6px 8px;border:none;border-radius:8px;background:#2563eb;color:#fff;font-size:11.5px;font-weight:800;cursor:pointer">⚡ 상세입찰·회차 미리보기</button>
+      </div>
+    `);
+  });
+
+  window._nxOpenOnbidDtl = (cNo, pNo) => fetchOnbidBidDetail(cNo, pNo);
+
+  if (coords.length > 1) {
+    try { map.fitBounds(coords, { padding: [30, 30], maxZoom: 14 }); } catch {}
+  } else if (coords.length === 1) {
+    map.setView(coords[0], 14);
+  }
+  setTimeout(() => { try { map.invalidateSize(); } catch {} }, 120);
+
+  // Background VWorld exact geocoding for top 10 items without blocking render
+  const vwKey = typeof getApiKeys === 'function' ? getApiKeys().vworldKey : '';
+  if (vwKey && typeof vworldJsonp === 'function') {
+    list.slice(0, 10).forEach(async (x, idx) => {
+      const key = `${x.cltrMngNo}|${x.pbctCdtnNo}`;
+      if (ob.geoCache[key]) return;
+      const cleanAddr = String(x.onbidCltrNm || '').replace(/외\s*\d+필지.*$/g, '').replace(/제\d+동.*$/g, '').trim();
+      if (!cleanAddr) return;
+      try {
+        const res = await vworldJsonp(`https://api.vworld.kr/req/address?service=address&request=getcoord&version=2.0&crs=epsg:4326&address=${encodeURIComponent(cleanAddr)}&refine=true&simple=false&format=json&type=parcel&key=${encodeURIComponent(vwKey)}`);
+        const pt = res?.response?.result?.point;
+        if (pt?.x && pt?.y) {
+          ob.geoCache[key] = { lat: Number(pt.y), lng: Number(pt.x), approx: false };
+        }
+      } catch {}
+    });
+  }
+}
+
+function renderOnbidVizHtml(list) {
+  if (!list.length) return '';
+  // 1. Ratio distribution buckets
+  const buckets = [
+    { label: '≤30% 초급매', color: '#dc2626', cnt: 0 },
+    { label: '31~50% 반값', color: '#ea580c', cnt: 0 },
+    { label: '51~70% 할인', color: '#059669', cnt: 0 },
+    { label: '71~90%', color: '#2563eb', cnt: 0 },
+    { label: '91%+', color: '#64748b', cnt: 0 },
+  ];
+  const usgMap = {};
+  const pts = [];
+  list.forEach((x) => {
+    const r = calcOnbidRatio(x);
+    if (r > 0 && r <= 30) buckets[0].cnt++;
+    else if (r <= 50) buckets[1].cnt++;
+    else if (r <= 70) buckets[2].cnt++;
+    else if (r <= 90) buckets[3].cnt++;
+    else buckets[4].cnt++;
+    const u = x.cltrUsgSclsCtgrNm || x.cltrUsgMclsCtgrNm || '기타';
+    usgMap[u] = (usgMap[u] || 0) + 1;
+    const py = calcOnbidPyeong(x);
+    const lowEok = (Number(String(x.lowstBidPrcIndctCont || 0).replace(/[^\d]/g, '')) || 0) / 100000000;
+    if (py > 0 && lowEok > 0) pts.push({ x, py, lowEok, r });
+  });
+  const maxB = Math.max(1, ...buckets.map((b) => b.cnt));
+  const topUsg = Object.entries(usgMap).sort((a, b) => b[1] - a[1]).slice(0, 5);
+  const maxU = Math.max(1, ...(topUsg.map((u) => u[1])));
+  const top5Bargain = [...list].filter((x) => calcOnbidRatio(x) > 0).sort((a, b) => calcOnbidRatio(a) - calcOnbidRatio(b)).slice(0, 5);
+
+  const maxPy = Math.max(30, ...pts.map((p) => p.py));
+  const maxEok = Math.max(5, ...pts.map((p) => p.lowEok));
+
+  return `
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px">
+      <div style="background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:11px">
+        <div style="font-size:12.5px;font-weight:800;margin-bottom:8px">📊 최저가율(할인율) 구간 분포</div>
+        <div style="display:flex;flex-direction:column;gap:6px">
+          ${buckets.map((b) => `
+            <div style="display:grid;grid-template-columns:84px 1fr 34px;align-items:center;gap:6px;font-size:11px">
+              <span style="font-weight:700;color:${b.color}">${b.label}</span>
+              <div style="background:var(--surface2);height:12px;border-radius:6px;overflow:hidden">
+                <div style="height:100%;width:${Math.round((b.cnt / maxB) * 100)}%;background:${b.color};border-radius:6px"></div>
+              </div>
+              <strong style="text-align:right">${b.cnt}건</strong>
+            </div>
+          `).join('')}
+        </div>
+      </div>
+
+      <div style="background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:11px">
+        <div style="font-size:12.5px;font-weight:800;margin-bottom:6px">📈 평수(X) × 최저입찰가(Y) 산점도</div>
+        ${pts.length ? `
+          <svg viewBox="0 0 280 128" style="width:100%;height:124px;display:block">
+            <line x1="28" y1="106" x2="268" y2="106" stroke="#cbd5e1" stroke-width="1"/>
+            <line x1="28" y1="10" x2="28" y2="106" stroke="#cbd5e1" stroke-width="1"/>
+            <text x="268" y="122" text-anchor="end" font-size="9" fill="#64748b">면적 (최대 ${Math.round(maxPy)}평)</text>
+            <text x="4" y="16" font-size="9" fill="#64748b">${maxEok.toFixed(0)}억</text>
+            <text x="4" y="106" font-size="9" fill="#64748b">0</text>
+            ${pts.map((p) => {
+              const cx = 32 + Math.min(1, p.py / maxPy) * 230;
+              const cy = 102 - Math.min(1, p.lowEok / maxEok) * 88;
+              const fill = p.r <= 30 ? '#dc2626' : (p.r <= 50 ? '#ea580c' : '#2563eb');
+              return `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="5" fill="${fill}" fill-opacity="0.82" stroke="#fff" stroke-width="1" style="cursor:pointer" data-ob-dtl-cltr="${esc(p.x.cltrMngNo)}" data-ob-dtl-pbct="${esc(p.x.pbctCdtnNo)}"><title>${esc(p.x.cltrMngNo)} · ${p.py}평 · ${p.lowEok.toFixed(1)}억 (${p.r}%)</title></circle>`;
+            }).join('')}
+          </svg>
+        ` : '<div style="padding:26px 0;text-align:center;font-size:11.5px;color:var(--muted)">면적·가격 데이터 부족</div>'}
+      </div>
+
+      <div style="background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:11px">
+        <div style="font-size:12.5px;font-weight:800;margin-bottom:8px">🏷️ 용도별 공매 물건 TOP 5</div>
+        <div style="display:flex;flex-direction:column;gap:6px">
+          ${topUsg.map(([u, cnt]) => `
+            <div style="display:grid;grid-template-columns:96px 1fr 34px;align-items:center;gap:6px;font-size:11px">
+              <span style="font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${esc(u)}">${esc(u)}</span>
+              <div style="background:var(--surface2);height:12px;border-radius:6px;overflow:hidden">
+                <div style="height:100%;width:${Math.round((cnt / maxU) * 100)}%;background:#4f46e5;border-radius:6px"></div>
+              </div>
+              <strong style="text-align:right">${cnt}건</strong>
+            </div>
+          `).join('')}
+        </div>
+      </div>
+
+      <div style="background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:11px">
+        <div style="font-size:12.5px;font-weight:800;margin-bottom:6px">🔥 최저가율 급매 TOP 5 (클릭 미리보기)</div>
+        <div style="display:flex;flex-direction:column;gap:5px">
+          ${top5Bargain.map((x, i) => `
+            <button type="button" data-ob-dtl-cltr="${esc(x.cltrMngNo)}" data-ob-dtl-pbct="${esc(x.pbctCdtnNo)}" style="display:flex;justify-content:space-between;align-items:center;gap:6px;width:100%;text-align:left;padding:5px 7px;border-radius:8px;border:1px solid var(--border);background:var(--surface2);cursor:pointer;font-size:11px">
+              <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis"><b>${i + 1}.</b> ${esc((x.onbidCltrNm || '').slice(0, 22))}</span>
+              <span style="white-space:nowrap;font-weight:800;color:#dc2626">${fmtWonShort(x.lowstBidPrcIndctCont)} (${calcOnbidRatio(x)}%)</span>
+            </button>
+          `).join('')}
+        </div>
+      </div>
+    </div>
+  `;
 }
 
 function renderOnbidDetailPreviewHtml(ob) {
@@ -9951,97 +10248,7 @@ function renderOnbidDetailPreviewHtml(ob) {
   `;
 }
 
-const ONBID_TRACK_KEY = 'nx1_onbid_track_v1';
-const ONBID_SAVED_OPT_KEY = 'nx1_onbid_saved_opts_v1';
-
-function loadOnbidTrackMap() {
-  try { return JSON.parse(localStorage.getItem(ONBID_TRACK_KEY) || '{}'); } catch { return {}; }
-}
-function saveOnbidTrackMap(map) {
-  try { localStorage.setItem(ONBID_TRACK_KEY, JSON.stringify(map)); } catch {}
-}
-function cycleOnbidTrack(item) {
-  const map = loadOnbidTrackMap();
-  const key = `${item.cltrMngNo}|${item.pbctCdtnNo}`;
-  const cur = map[key]?.status || 0;
-  const next = (cur + 1) % 3;
-  if (next === 0) {
-    delete map[key];
-    toast('관심 진행함에서 해제했습니다.');
-  } else {
-    map[key] = {
-      status: next,
-      cltrMngNo: item.cltrMngNo,
-      pbctCdtnNo: item.pbctCdtnNo,
-      title: item.onbidCltrNm || '',
-      low: item.lowstBidPrcIndctCont || 0,
-      ratio: calcOnbidRatio(item),
-      endDt: item.cltrBidEndDt || '',
-      updatedAt: new Date().toISOString().slice(0, 10),
-    };
-    toast(next === 1 ? '⭐ [검토중] 진행함에 저장했습니다!' : '📝 [입찰준비] 단계로 전환했습니다!');
-  }
-  saveOnbidTrackMap(map);
-}
-
-function loadSavedOnbidOpts() {
-  try { return JSON.parse(localStorage.getItem(ONBID_SAVED_OPT_KEY) || 'null'); } catch { return null; }
-}
-function saveCurrentOnbidOpts(ob) {
-  const payload = {
-    prptDivCd: ob.prptDivCd, pvctTrgtYn: ob.pvctTrgtYn, dspsFilter: ob.dspsFilter,
-    maxRatio: ob.maxRatio, maxPriceEok: ob.maxPriceEok, sdnm: ob.sdnm, sggnm: ob.sggnm, q: ob.q, sort: ob.sort,
-  };
-  try { localStorage.setItem(ONBID_SAVED_OPT_KEY, JSON.stringify(payload)); } catch {}
-  toast('💾 내 맞춤 공매 조회조건이 저장되었습니다! (다음 접속 시 자동 적용)');
-}
-
-function downloadOnbidIcs(item) {
-  const endRaw = String(item.cltrBidEndDt || '').replace(/\D/g, '');
-  const dt = endRaw.length >= 12 ? `${endRaw.slice(0, 8)}T${endRaw.slice(8, 12)}00` : `${new Date().toISOString().slice(0, 10).replace(/-/g, '')}T170000`;
-  const summary = `[온비드 마감] ${item.cltrMngNo || ''} ${(item.onbidCltrNm || '').slice(0, 35)}`;
-  const desc = `물건관리번호: ${item.cltrMngNo || ''} / 공매조건: #${item.pbctCdtnNo || ''} / 최저입찰가: ${fmtWonEok(item.lowstBidPrcIndctCont)} (감정가대비 ${calcOnbidRatio(item)}%)`;
-  const ics = [
-    'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//NexusOne PRO//OnBid//KO', 'BEGIN:VEVENT',
-    `DTSTART;TZID=Asia/Seoul:${dt}`, `DTEND;TZID=Asia/Seoul:${dt}`,
-    `SUMMARY:${summary}`, `DESCRIPTION:${desc}`,
-    'URL:https://www.onbid.co.kr/op/cta/cltrdtl/collateralRealEstateList.do',
-    'END:VEVENT', 'END:VCALENDAR',
-  ].join('\r\n');
-  const blob = new Blob([ics], { type: 'text/calendar;charset=utf-8' });
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = `onbid_${item.cltrMngNo || 'deadline'}.ics`;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1500);
-  toast('📅 온비드 입찰 마감 캘린더(.ics) 다운로드 완료!');
-}
-
-function buildOnbidIssueText(ob, list) {
-  const top = list.slice(0, 5);
-  const superCnt = list.filter((x) => { const r = calcOnbidRatio(x); return r > 0 && r <= 30; }).length;
-  const halfCnt = list.filter((x) => { const r = calcOnbidRatio(x); return r > 0 && r <= 50; }).length;
-  return [
-    `🚨 [넥서스원 PRO 온비드 공매 이슈안내] ${ob.sdnm || '전국'} ${ob.sggnm || '전체'}`,
-    `• 조회건수: ${fmt(ob.totalFiltered)}건 (초급매 30%↓ ${superCnt}건 · 반값 50%↓ ${halfCnt}건)`,
-    '',
-    ...top.map((x, i) => `${i + 1}. [${x.cltrMngNo}] ${(x.onbidCltrNm || '').slice(0, 34)} | 최저 ${fmtWonEok(x.lowstBidPrcIndctCont)} (${calcOnbidRatio(x)}%) | 마감 ${fmtOnbidDt(x.cltrBidEndDt)}`),
-    '',
-    '👉 바로 확인: https://heebonpark.github.io/nx1-p7k9v3/?v=66&tab=bid&sub=onbid',
-  ].join('\n');
-}
-
-function getOnbidDaysLeft(raw) {
-  const s = String(raw || '').replace(/\D/g, '');
-  if (s.length < 8) return 999;
-  const d = new Date(`${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}T17:00:00+09:00`);
-  if (Number.isNaN(d.getTime())) return 999;
-  return Math.ceil((d.getTime() - Date.now()) / 86400000);
-}
-
-function renderBidOnbidBody() {
-  const host = $('bidBody');
-  if (!host) return;
+function renderOnbidTab() {
   const ob = S.onbid;
   if (!ob.loaded && !ob.loading) {
     if (!ob._optsApplied) {
@@ -10064,6 +10271,9 @@ function renderBidOnbidBody() {
       const low = Number(String(x.lowstBidPrcIndctCont || 0).replace(/[^\d]/g, '')) || 0;
       if (low > ob.maxPriceEok * 100000000) return false;
     }
+    const py = calcOnbidPyeong(x);
+    if (ob.minPy > 0 && (!py || py < ob.minPy)) return false;
+    if (ob.maxPy > 0 && (!py || py > ob.maxPy)) return false;
     if (ob.trackedOnly && !trackMap[`${x.cltrMngNo}|${x.pbctCdtnNo}`]) return false;
     if (q) {
       const hay = `${x.cltrMngNo || ''} ${x.pbctCdtnNo || ''} ${x.onbidCltrNm || ''} ${x.cltrUsgMclsCtgrNm || ''} ${x.cltrUsgSclsCtgrNm || ''} ${x.rqstOrgNm || ''} ${x.lctnSdnm || ''} ${x.lctnSggnm || ''} ${x.lctnEmdNm || ''}`.toLowerCase();
@@ -10072,20 +10282,18 @@ function renderBidOnbidBody() {
     return true;
   });
 
-  if (ob.sort === 'ratio') {
-    list = [...list].sort((a, b) => (calcOnbidRatio(a) || 999) - (calcOnbidRatio(b) || 999));
-  } else if (ob.sort === 'low') {
-    list = [...list].sort((a, b) => (Number(String(a.lowstBidPrcIndctCont || 0).replace(/[^\d]/g, '')) || 1e15) - (Number(String(b.lowstBidPrcIndctCont || 0).replace(/[^\d]/g, '')) || 1e15));
-  } else if (ob.sort === 'apsl') {
-    list = [...list].sort((a, b) => (Number(b.apslEvlAmt || 0)) - (Number(a.apslEvlAmt || 0)));
-  } else if (ob.sort === 'end') {
-    list = [...list].sort((a, b) => String(a.cltrBidEndDt || '9999').localeCompare(String(b.cltrBidEndDt || '9999')));
-  }
+  if (ob.sort === 'ratio') list = [...list].sort((a, b) => (calcOnbidRatio(a) || 999) - (calcOnbidRatio(b) || 999));
+  else if (ob.sort === 'low') list = [...list].sort((a, b) => (Number(String(a.lowstBidPrcIndctCont || 0).replace(/[^\d]/g, '')) || 1e15) - (Number(String(b.lowstBidPrcIndctCont || 0).replace(/[^\d]/g, '')) || 1e15));
+  else if (ob.sort === 'apsl') list = [...list].sort((a, b) => (Number(b.apslEvlAmt || 0)) - (Number(a.apslEvlAmt || 0)));
+  else if (ob.sort === 'py') list = [...list].sort((a, b) => calcOnbidPyeong(b) - calcOnbidPyeong(a));
+  else if (ob.sort === 'end') list = [...list].sort((a, b) => String(a.cltrBidEndDt || '9999').localeCompare(String(b.cltrBidEndDt || '9999')));
 
-  const ratios = ob.items.map(calcOnbidRatio).filter((r) => r > 0);
+  const ratios = list.map(calcOnbidRatio).filter((r) => r > 0);
   const avgRatio = ratios.length ? Math.round(ratios.reduce((a, b) => a + b, 0) / ratios.length) : 0;
   const minRatio = ratios.length ? Math.min(...ratios) : 0;
-  const halfCnt = ratios.filter((r) => r <= 50).length;
+  const superCnt = list.filter((x) => { const r = calcOnbidRatio(x); return r > 0 && r <= 30; }).length;
+  const halfCnt = list.filter((x) => { const r = calcOnbidRatio(x); return r > 0 && r <= 50; }).length;
+  const soonCnt = list.filter((x) => { const d = getOnbidDaysLeft(x.cltrBidEndDt); return d >= 0 && d <= 14; }).length;
   const topCats = ob.usgCodes.filter((c) => !c.upCtgrId);
   const subCats = ob.usgCodes.filter((c) => String(c.upCtgrId || '') === String(ob.usgTop || '10000'));
   const subIds = new Set(subCats.map((c) => String(c.ctgrId)));
@@ -10093,248 +10301,288 @@ function renderBidOnbidBody() {
   const watchList = typeof loadWatchRegions === 'function' ? loadWatchRegions() : [];
   const totalPages = Math.max(1, Math.ceil((ob.totalFiltered || 0) / ob.pageSize));
   const curPrptNm = ONBID_PRPT_TABS.find((t) => t.cd === ob.prptDivCd)?.label || '압류재산';
+  const issueTxt = buildOnbidIssueText(ob, list.length ? list : ob.items);
+  const wCfg = typeof getWatchConfig === 'function' ? getWatchConfig() : { email: 'bough38@gmail.com' };
+  const isWide = window.innerWidth > 900;
+  const showMap = ob.viewMode === 'map' || ob.viewMode === 'split';
+  const showCards = ob.viewMode === 'cards' || ob.viewMode === 'split';
 
-  host.innerHTML = `
-    <div style="display:flex;flex-direction:column;gap:14px">
-      <div class="kpi-grid" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr))">
-        <div class="kpi-card">
-          <div class="kpi-label">🏛️ 전국 ${esc(curPrptNm.replace(/^[^\s]+\s/, ''))} 공매</div>
-          <div class="kpi-val" style="color:var(--c-bid)">${ob.totalAll ? fmt(ob.totalAll) + '건' : '조회 중…'}</div>
-          <div class="kpi-sub">차세대 OnbidRlstListSrvc2 실시간</div>
+  $('mainStage').innerHTML = `
+    <div class="card">
+      <div class="card-head">
+        <div>
+          <h2 class="card-title">🏛️ 캠코 차세대 온비드 공매 인텔리전스 PRO</h2>
+          <p class="card-sub">압류·국유·공유·수탁 실물건 실시간 API · 지도 가격핀 · 4종 시각화 · 지역/평수 사전설정 · 1클릭 회차별 상세입찰</p>
         </div>
-        <div class="kpi-card">
-          <div class="kpi-label">📍 선택 지역 실물건</div>
-          <div class="kpi-val" style="color:#059669">${fmt(ob.totalFiltered)}건</div>
-          <div class="kpi-sub">${esc(ob.sdnm || '전국')} ${esc(ob.sggnm || '전체')} · ${ob.pvctTrgtYn === 'Y' ? '수의계약' : '일반공매'}</div>
-        </div>
-        <div class="kpi-card">
-          <div class="kpi-label">🔥 반값(50%↓) 급매 물건</div>
-          <div class="kpi-val" style="color:#dc2626">${fmt(halfCnt)}건</div>
-          <div class="kpi-sub">평균 최저가율 ${avgRatio ? avgRatio + '%' : '-'}${minRatio ? ` · 최저 ${minRatio}%` : ''}</div>
-        </div>
-        <div class="kpi-card">
-          <div class="kpi-label">🗂️ 공식 용도분류 · 상세입찰</div>
-          <div class="kpi-val" style="color:#2563eb">${fmt(ob.usgCodes.length || 422)}종</div>
-          <div class="kpi-sub">물건 클릭 시 회차별 입찰 즉시 미리보기</div>
+        <div class="chips nx-swipe-chips">
+          ${isWide ? `<button class="chip ${ob.viewMode === 'split' ? 'active' : ''}" data-ob-view="split">🗺️ 지도+카드</button>` : ''}
+          <button class="chip ${ob.viewMode === 'map' ? 'active' : ''}" data-ob-view="map">🗺️ 지도 보기</button>
+          <button class="chip ${ob.viewMode === 'cards' ? 'active' : ''}" data-ob-view="cards">📋 카드 리스트</button>
+          <button class="chip ${ob.showViz ? 'active' : ''}" id="btnObToggleViz">📊 시각화 ${ob.showViz ? 'ON' : 'OFF'}</button>
         </div>
       </div>
 
-      ${ob.snapInfo ? `<div style="padding:8px 12px;border-radius:10px;background:#ecfdf5;border:1px solid #a7f3d0;color:#065f46;font-size:12px;font-weight:700">${esc(ob.snapInfo)}</div>` : ''}
+      <div style="display:flex;flex-direction:column;gap:14px">
+        <div class="kpi-grid" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr))">
+          <div class="kpi-card">
+            <div class="kpi-label">🏛️ 전국 ${esc(curPrptNm.replace(/^[^\s]+\s/, ''))} 공매</div>
+            <div class="kpi-val" style="color:#ea580c">${ob.totalAll ? fmt(ob.totalAll) + '건' : '조회 중…'}</div>
+            <div class="kpi-sub">차세대 OnbidRlstListSrvc2 실시간</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">📍 조건 부합 실물건</div>
+            <div class="kpi-val" style="color:#059669">${fmt(list.length)} / ${fmt(ob.totalFiltered)}건</div>
+            <div class="kpi-sub">${esc(ob.sdnm || '전국')} ${esc(ob.sggnm || '전체')}${ob.minPy || ob.maxPy ? ` · ${ob.minPy || 0}~${ob.maxPy || '∞'}평` : ''}</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">🔥 반값(50%↓) 급매</div>
+            <div class="kpi-val" style="color:#dc2626">${fmt(halfCnt)}건</div>
+            <div class="kpi-sub">평균 최저가율 ${avgRatio ? avgRatio + '%' : '-'}${minRatio ? ` · 최저 ${minRatio}%` : ''}</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">⭐ 내 진행함 · 용도코드</div>
+            <div class="kpi-val" style="color:#2563eb">${fmt(trackCnt)}건 · ${fmt(ob.usgCodes.length || 422)}종</div>
+            <div class="kpi-sub">카드/핀 클릭 시 회차별 상세입찰 즉시 조회</div>
+          </div>
+        </div>
 
-      ${renderOnbidDetailPreviewHtml(ob)}
+        ${ob.snapInfo ? `<div style="padding:8px 12px;border-radius:10px;background:#ecfdf5;border:1px solid #a7f3d0;color:#065f46;font-size:12px;font-weight:700">${esc(ob.snapInfo)}</div>` : ''}
 
-      ${(() => {
-        const superCnt = ob.items.filter((x) => { const r = calcOnbidRatio(x); return r > 0 && r <= 30; }).length;
-        const soonCnt = ob.items.filter((x) => { const d = getOnbidDaysLeft(x.cltrBidEndDt); return d >= 0 && d <= 14; }).length;
-        const issueTxt = buildOnbidIssueText(ob, list.length ? list : ob.items);
-        const wCfg = typeof getWatchConfig === 'function' ? getWatchConfig() : { email: 'bough38@gmail.com' };
-        return `
-          <div style="background:linear-gradient(135deg,#fff7ed 0%,#fef2f2 100%);border:1px solid #fed7aa;border-radius:12px;padding:10px 12px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
-            <div style="font-size:12.5px;color:#9a3412;line-height:1.45">
-              <strong>🚨 최근 공매 이슈발생 브리핑</strong>
-              <span style="margin-left:6px">🔥 초급매(30%↓) <b>${superCnt}건</b> · ⚡ 반값(50%↓) <b>${halfCnt}건</b> · ⏰ 14일내 마감 <b>${soonCnt}건</b> · ⭐ 내 진행함 <b>${trackCnt}건</b></span>
+        <div style="background:linear-gradient(135deg,#fff7ed 0%,#fef2f2 100%);border:1px solid #fed7aa;border-radius:12px;padding:10px 12px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+          <div style="font-size:12.5px;color:#9a3412;line-height:1.45">
+            <strong>🚨 최근 공매 이슈발생 브리핑</strong>
+            <span style="margin-left:6px">🔥 초급매(30%↓) <b>${superCnt}건</b> · ⚡ 반값(50%↓) <b>${halfCnt}건</b> · ⏰ 14일내 마감 <b>${soonCnt}건</b> · ⭐ 내 진행함 <b>${trackCnt}건</b></span>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <button type="button" id="btnObCopyIssueKakao" class="btn btn-sm btn-amber">📱 카톡 이슈안내</button>
+            <a class="btn btn-sm btn-ghost" href="mailto:${encodeURIComponent(wCfg.email || 'bough38@gmail.com')}?subject=${encodeURIComponent(`[넥서스원 PRO] ${ob.sdnm || '전국'} ${ob.sggnm || ''} 온비드 공매 이슈안내`)}&body=${encodeURIComponent(issueTxt)}">📧 메일 발송</a>
+            <button type="button" id="btnObOpenWatchModal" class="btn btn-sm btn-primary">🔔 톡·메일 알림설정</button>
+          </div>
+        </div>
+
+        ${renderOnbidDetailPreviewHtml(ob)}
+
+        <div style="background:var(--surface2);border:1px solid var(--border);border-radius:12px;padding:12px;display:flex;flex-direction:column;gap:8px">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+            <div class="chips">
+              <span style="font-size:11px;color:var(--muted);font-weight:800;align-self:center">⚡ 맞춤 프리셋:</span>
+              <button type="button" class="chip" data-ob-preset="super50">🔥 반값 급매(50%↓)</button>
+              <button type="button" class="chip" data-ob-preset="apt">🏠 서울 아파트·주거</button>
+              <button type="button" class="chip" data-ob-preset="shop">🏢 상가·근린·오피스</button>
+              <button type="button" class="chip" data-ob-preset="state">🏛️ 국유·공유 임대/매각</button>
+              <button type="button" class="chip ${ob.trackedOnly ? 'active' : ''}" id="btnObTrackedOnly">⭐ 내 진행함만 (${trackCnt})</button>
             </div>
             <div style="display:flex;gap:6px;flex-wrap:wrap">
-              <button type="button" id="btnObCopyIssueKakao" class="btn btn-sm btn-amber">📱 카톡 이슈안내 복사</button>
-              <a class="btn btn-sm btn-ghost" href="mailto:${encodeURIComponent(wCfg.email || 'bough38@gmail.com')}?subject=${encodeURIComponent(`[넥서스원 PRO] ${ob.sdnm || '전국'} ${ob.sggnm || ''} 온비드 공매 이슈안내`)}&body=${encodeURIComponent(issueTxt)}">📧 메일 이슈발송</a>
-              <button type="button" id="btnObOpenWatchModal" class="btn btn-sm btn-primary">🔔 톡·메일 알림설정</button>
+              <button type="button" id="btnObSaveOpts" class="btn btn-sm btn-emerald">💾 사전설정 저장</button>
+              <button type="button" id="btnOnbidCsv" class="btn btn-sm btn-ghost">📥 CSV</button>
+              <button type="button" id="btnOnbidRefresh" class="btn btn-sm btn-ghost" ${ob.loading ? 'disabled' : ''}>🔄 새로고침</button>
             </div>
           </div>
-        `;
-      })()}
 
-      <div style="background:var(--surface2);border:1px solid var(--border);border-radius:12px;padding:12px">
-        <div class="chips" style="margin-bottom:8px;padding-bottom:8px;border-bottom:1px dashed var(--border)">
-          <span style="font-size:11px;color:var(--muted);font-weight:800;align-self:center">⚡ 원클릭 맞춤 프리셋:</span>
-          <button type="button" class="chip" data-ob-preset="super50">🔥 반값 급매(50%↓)</button>
-          <button type="button" class="chip" data-ob-preset="apt">🏠 서울 아파트·주거</button>
-          <button type="button" class="chip" data-ob-preset="shop">🏢 상가·근린·오피스</button>
-          <button type="button" class="chip" data-ob-preset="state">🏛️ 국유·공유 임대/매각</button>
-          <button type="button" class="chip ${ob.trackedOnly ? 'active' : ''}" id="btnObTrackedOnly">⭐ 내 진행함만 (${trackCnt})</button>
-          <button type="button" class="chip" id="btnObSaveOpts" style="background:#ecfdf5;color:#065f46;border-color:#a7f3d0">💾 내 조회조건 저장</button>
-        </div>
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
-          <strong style="font-size:14px">🏛️ 캠코 온비드 실물건 미리보기 (물건관리번호 · 감정가 · 최저입찰가 · 사진)</strong>
-          <div style="display:flex;gap:6px;flex-wrap:wrap">
-            <button id="btnObHalfOnly" class="btn btn-sm ${ob.halfOnly ? 'btn-emerald' : 'btn-ghost'}" type="button">🔥 50%이하 반값만 (${halfCnt})</button>
-            <button id="btnOnbidCsv" class="btn btn-sm btn-emerald" type="button">📥 CSV</button>
-            <button id="btnOnbidRefresh" class="btn btn-sm btn-ghost" type="button" ${ob.loading ? 'disabled' : ''}>🔄 새로고침</button>
-          </div>
-        </div>
-
-        <div class="chips" style="margin-bottom:8px">
-          ${ONBID_PRPT_TABS.map((t) => `<button type="button" class="chip ${ob.prptDivCd === t.cd ? 'active' : ''}" data-ob-prpt="${t.cd}">${t.label}</button>`).join('')}
-          <span style="width:1px;height:18px;background:var(--border);align-self:center;margin:0 2px"></span>
-          <button type="button" class="chip ${ob.pvctTrgtYn === 'N' ? 'active' : ''}" data-ob-pvct="N">일반공매</button>
-          <button type="button" class="chip ${ob.pvctTrgtYn === 'Y' ? 'active' : ''}" data-ob-pvct="Y">수의계약</button>
-          <button type="button" class="chip ${ob.dspsFilter === '' ? 'active' : ''}" data-ob-dsps="">매각+임대</button>
-          <button type="button" class="chip ${ob.dspsFilter === '매각' ? 'active' : ''}" data-ob-dsps="매각">매각만</button>
-          <button type="button" class="chip ${ob.dspsFilter === '임대' ? 'active' : ''}" data-ob-dsps="임대">임대만</button>
-        </div>
-
-        ${watchList.length ? `
-          <div class="chips" style="margin-bottom:8px">
-            <span style="font-size:11px;color:var(--muted);font-weight:700;align-self:center">🔔 관심지역 1클릭:</span>
+          <div class="chips">
+            <span style="font-size:11px;color:var(--muted);font-weight:800;align-self:center">🔔 사전 설정 지역:</span>
             ${watchList.map((w) => {
               const fullSd = ONBID_SIDO_SHORT_TO_FULL[w.sidoShort] || w.sidoShort || '';
               const active = ob.sdnm === fullSd && ob.sggnm === (w.name || '');
-              return `<button type="button" class="chip ${active ? 'active' : ''}" data-ob-watch-sd="${esc(fullSd)}" data-ob-watch-sgg="${esc(w.name || '')}">${esc(w.sidoShort)} ${esc(w.name)}</button>`;
+              return `<button type="button" class="chip ${active ? 'active' : ''}" data-ob-watch-sd="${esc(fullSd)}" data-ob-watch-sgg="${esc(w.name || '')}">⭐ ${esc(w.sidoShort)} ${esc(w.name)}</button>`;
             }).join('')}
             <button type="button" class="chip ${ob.sdnm === '서울특별시' && !ob.sggnm ? 'active' : ''}" data-ob-watch-sd="서울특별시" data-ob-watch-sgg="">서울 전체</button>
-            <button type="button" class="chip ${!ob.sdnm && !ob.sggnm ? 'active' : ''}" data-ob-watch-sd="" data-ob-watch-sgg="">🇰🇷 전국 전체</button>
+            <button type="button" class="chip ${ob.sdnm === '경기도' && !ob.sggnm ? 'active' : ''}" data-ob-watch-sd="경기도" data-ob-watch-sgg="">경기 전체</button>
+            <button type="button" class="chip ${ob.sdnm === '인천광역시' && !ob.sggnm ? 'active' : ''}" data-ob-watch-sd="인천광역시" data-ob-watch-sgg="">인천 전체</button>
+            <button type="button" class="chip ${ob.sdnm === '부산광역시' && !ob.sggnm ? 'active' : ''}" data-ob-watch-sd="부산광역시" data-ob-watch-sgg="">부산 전체</button>
+            <button type="button" class="chip ${!ob.sdnm && !ob.sggnm ? 'active' : ''}" data-ob-watch-sd="" data-ob-watch-sgg="">🇰🇷 전국</button>
           </div>
-        ` : ''}
 
-        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-          <select id="obSdSel" class="inp" style="min-width:130px;flex:1 1 130px">
-            ${ONBID_SIDO_LIST.map((s) => `<option value="${esc(s)}" ${ob.sdnm === s ? 'selected' : ''}>${s || '전국 전체 시도'}</option>`).join('')}
-          </select>
-          <input id="obSggInp" class="inp" style="min-width:110px;flex:1 1 110px" placeholder="시군구 (예: 강남구)" value="${esc(ob.sggnm)}" />
-          <input id="obQInp" class="inp" style="min-width:160px;flex:2 1 160px" placeholder="물건관리번호 · 아파트 · 상가 · 기관 검색" value="${esc(ob.q)}" />
-          <select id="obMaxRatioSel" class="inp" style="min-width:110px;flex:0 1 120px" title="최대 최저가율">
-            <option value="100" ${ob.maxRatio === 100 ? 'selected' : ''}>최저가율 전체</option>
-            <option value="70" ${ob.maxRatio === 70 ? 'selected' : ''}>70% 이하</option>
-            <option value="50" ${ob.maxRatio === 50 ? 'selected' : ''}>50%↓ 반값</option>
-            <option value="30" ${ob.maxRatio === 30 ? 'selected' : ''}>30%↓ 초급매</option>
-          </select>
-          <select id="obMaxEokSel" class="inp" style="min-width:105px;flex:0 1 115px" title="최대 최저입찰가">
-            <option value="0" ${!ob.maxPriceEok ? 'selected' : ''}>금액 전체</option>
-            <option value="1" ${ob.maxPriceEok === 1 ? 'selected' : ''}>1억 이하</option>
-            <option value="3" ${ob.maxPriceEok === 3 ? 'selected' : ''}>3억 이하</option>
-            <option value="5" ${ob.maxPriceEok === 5 ? 'selected' : ''}>5억 이하</option>
-            <option value="10" ${ob.maxPriceEok === 10 ? 'selected' : ''}>10억 이하</option>
-            <option value="30" ${ob.maxPriceEok === 30 ? 'selected' : ''}>30억 이하</option>
-          </select>
-          <select id="obSortSel" class="inp" style="min-width:130px;flex:0 1 140px">
-            <option value="ratio" ${ob.sort === 'ratio' ? 'selected' : ''}>최저가율 낮은순</option>
-            <option value="low" ${ob.sort === 'low' ? 'selected' : ''}>최저입찰가 낮은순</option>
-            <option value="apsl" ${ob.sort === 'apsl' ? 'selected' : ''}>감정가 높은순</option>
-            <option value="end" ${ob.sort === 'end' ? 'selected' : ''}>입찰마감 임박순</option>
-          </select>
-          <button id="btnOnbidSearch" class="btn btn-primary btn-sm" type="button" ${ob.loading ? 'disabled' : ''}>🔍 조회</button>
+          <div class="chips">
+            <span style="font-size:11px;color:var(--muted);font-weight:800;align-self:center">📐 사전 설정 평수:</span>
+            ${ONBID_PY_PRESETS.map((p) => `<button type="button" class="chip ${ob.pyPreset === p.id ? 'active' : ''}" data-ob-py="${p.id}" data-ob-py-min="${p.min}" data-ob-py-max="${p.max}">${p.label}</button>`).join('')}
+            <input id="obMinPyInp" class="inp" type="number" min="0" style="width:72px;padding:4px 6px;font-size:11.5px" placeholder="최소평" value="${ob.minPy || ''}" />
+            <span style="font-size:11px;color:var(--muted);align-self:center">~</span>
+            <input id="obMaxPyInp" class="inp" type="number" min="0" style="width:72px;padding:4px 6px;font-size:11.5px" placeholder="최대평" value="${ob.maxPy || ''}" />
+          </div>
+
+          <div class="chips">
+            ${ONBID_PRPT_TABS.map((t) => `<button type="button" class="chip ${ob.prptDivCd === t.cd ? 'active' : ''}" data-ob-prpt="${t.cd}">${t.label}</button>`).join('')}
+            <span style="width:1px;height:16px;background:var(--border);align-self:center"></span>
+            <button type="button" class="chip ${ob.pvctTrgtYn === 'N' ? 'active' : ''}" data-ob-pvct="N">일반공매</button>
+            <button type="button" class="chip ${ob.pvctTrgtYn === 'Y' ? 'active' : ''}" data-ob-pvct="Y">수의계약</button>
+            <button type="button" class="chip ${ob.dspsFilter === '' ? 'active' : ''}" data-ob-dsps="">매각+임대</button>
+            <button type="button" class="chip ${ob.dspsFilter === '매각' ? 'active' : ''}" data-ob-dsps="매각">매각만</button>
+            <button type="button" class="chip ${ob.dspsFilter === '임대' ? 'active' : ''}" data-ob-dsps="임대">임대만</button>
+          </div>
+
+          <div style="display:flex;gap:7px;flex-wrap:wrap;align-items:center">
+            <select id="obSdSel" class="inp" style="min-width:125px;flex:1 1 125px">
+              ${ONBID_SIDO_LIST.map((s) => `<option value="${esc(s)}" ${ob.sdnm === s ? 'selected' : ''}>${s || '전국 전체 시도'}</option>`).join('')}
+            </select>
+            <input id="obSggInp" class="inp" style="min-width:105px;flex:1 1 105px" placeholder="시군구 (예: 강남구)" value="${esc(ob.sggnm)}" />
+            <input id="obQInp" class="inp" style="min-width:155px;flex:2 1 160px" placeholder="물건관리번호 · 아파트 · 상가 · 기관 검색" value="${esc(ob.q)}" />
+            <select id="obMaxRatioSel" class="inp" style="min-width:105px;flex:0 1 115px">
+              <option value="100" ${ob.maxRatio === 100 ? 'selected' : ''}>최저가율 전체</option>
+              <option value="70" ${ob.maxRatio === 70 ? 'selected' : ''}>70% 이하</option>
+              <option value="50" ${ob.maxRatio === 50 ? 'selected' : ''}>50%↓ 반값</option>
+              <option value="30" ${ob.maxRatio === 30 ? 'selected' : ''}>30%↓ 초급매</option>
+            </select>
+            <select id="obMaxEokSel" class="inp" style="min-width:100px;flex:0 1 110px">
+              <option value="0" ${!ob.maxPriceEok ? 'selected' : ''}>금액 전체</option>
+              <option value="1" ${ob.maxPriceEok === 1 ? 'selected' : ''}>1억 이하</option>
+              <option value="3" ${ob.maxPriceEok === 3 ? 'selected' : ''}>3억 이하</option>
+              <option value="5" ${ob.maxPriceEok === 5 ? 'selected' : ''}>5억 이하</option>
+              <option value="10" ${ob.maxPriceEok === 10 ? 'selected' : ''}>10억 이하</option>
+              <option value="30" ${ob.maxPriceEok === 30 ? 'selected' : ''}>30억 이하</option>
+            </select>
+            <select id="obSortSel" class="inp" style="min-width:125px;flex:0 1 135px">
+              <option value="ratio" ${ob.sort === 'ratio' ? 'selected' : ''}>최저가율 낮은순</option>
+              <option value="low" ${ob.sort === 'low' ? 'selected' : ''}>최저입찰가 낮은순</option>
+              <option value="apsl" ${ob.sort === 'apsl' ? 'selected' : ''}>감정가 높은순</option>
+              <option value="py" ${ob.sort === 'py' ? 'selected' : ''}>면적(평) 넓은순</option>
+              <option value="end" ${ob.sort === 'end' ? 'selected' : ''}>입찰마감 임박순</option>
+            </select>
+            <button id="btnOnbidSearch" class="btn btn-primary btn-sm" type="button" ${ob.loading ? 'disabled' : ''}>🔍 조회</button>
+          </div>
         </div>
 
-        <div style="margin-top:12px">
-          ${ob.loading ? '<div style="padding:32px;text-align:center;color:var(--muted)">🏛️ 캠코 차세대 온비드 실물건(물건관리번호·감정가·최저입찰가·사진) 불러오는 중…</div>' : (
-            !list.length
-              ? '<div style="padding:28px;text-align:center;color:var(--muted)">선택한 조건의 공매 물건이 없습니다. 다른 재산유형(국유/공유/압류)이나 지역을 선택해 보세요.</div>'
-              : `
-                <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(310px,1fr));gap:10px">
-                  ${list.map((x) => {
-                    const key = `${x.cltrMngNo}|${x.pbctCdtnNo}`;
-                    const isSel = ob.selectedKey === key;
-                    const apsl = Number(x.apslEvlAmt || 0);
-                    const low = Number(String(x.lowstBidPrcIndctCont || 0).replace(/[^\d]/g, '')) || 0;
-                    const ratio = calcOnbidRatio(x);
-                    const disc = ratio > 0 ? Math.max(0, 100 - ratio) : 0;
-                    const landPy = x.landSqms > 0 ? (x.landSqms / 3.3058).toFixed(1) : '';
-                    const bldPy = x.bldSqms > 0 ? (x.bldSqms / 3.3058).toFixed(1) : '';
-                    const fullAddr = x.onbidCltrNm || [x.lctnSdnm, x.lctnSggnm, x.lctnEmdNm].filter(Boolean).join(' ');
-                    return `
-                      <div style="background:var(--surface);border:${isSel ? '2px solid #2563eb' : '1px solid var(--border)'};border-radius:12px;padding:11px;display:flex;flex-direction:column;gap:8px;box-shadow:${isSel ? '0 4px 14px rgba(37,99,235,0.16)' : 'none'}">
-                        <div style="display:flex;gap:10px;align-items:flex-start">
-                          <div style="width:74px;height:74px;border-radius:10px;overflow:hidden;flex-shrink:0;background:linear-gradient(135deg,#e2e8f0,#cbd5e1);display:flex;align-items:center;justify-content:center;font-size:24px;position:relative">
-                            ${x.thnlImgUrlAdr
-                              ? `<img src="${esc(x.thnlImgUrlAdr)}" alt="물건사진" loading="lazy" style="width:100%;height:100%;object-fit:cover" onerror="this.style.display='none';this.nextElementSibling.style.display='flex'" /><span style="display:none;width:100%;height:100%;align-items:center;justify-content:center">🏛️</span>`
-                              : '🏛️'}
-                            ${ratio > 0 ? `<span style="position:absolute;bottom:3px;left:3px;right:3px;text-align:center;font-size:10px;font-weight:800;border-radius:5px;padding:1px 3px;background:${ratio <= 50 ? 'rgba(220,38,38,0.92)' : 'rgba(15,23,42,0.85)'};color:#fff">${ratio}%</span>` : ''}
-                          </div>
-                          <div style="min-width:0;flex:1">
-                            <div style="display:flex;gap:4px;flex-wrap:wrap;margin-bottom:4px">
-                              <span class="badge" style="background:#eff6ff;color:#1d4ed8">${esc(x.cltrMngNo || '-')}</span>
-                              <span class="badge" style="background:${x.dspsMthodNm === '매각' ? '#fef2f2' : '#ecfdf5'};color:${x.dspsMthodNm === '매각' ? '#b91c1c' : '#047857'}">${esc(x.dspsMthodNm || '공매')}</span>
-                              <span class="badge" style="background:#f1f5f9;color:#334155">${esc(x.pbctStatNm || '진행')}</span>
-                              ${x.usbdNft > 0 ? `<span class="badge" style="background:#fef3c7;color:#92400e">유찰 ${x.usbdNft}회</span>` : ''}
-                            </div>
-                            <div style="font-size:13px;font-weight:800;line-height:1.35;word-break:break-word">${esc(x.onbidCltrNm || '-')}</div>
-                            <div style="font-size:11px;color:var(--muted);margin-top:2px">${esc(x.cltrUsgMclsCtgrNm || '부동산')} · ${esc(x.cltrUsgSclsCtgrNm || '')} · 공매조건 #${esc(x.pbctCdtnNo || '-')}</div>
-                          </div>
-                        </div>
+        ${ob.showViz && !ob.loading ? renderOnbidVizHtml(list) : ''}
 
-                        <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;background:var(--surface2);padding:8px 10px;border-radius:10px;font-size:12px">
-                          <div>
-                            <div style="font-size:10px;color:var(--muted)">감정가</div>
-                            <div style="font-weight:700;color:var(--text)">${fmtWonEok(apsl)}</div>
-                          </div>
-                          <div>
-                            <div style="font-size:10px;color:var(--muted)">최저입찰가 ${disc > 0 ? `<strong style="color:#dc2626">(${disc}%↓)</strong>` : ''}</div>
-                            <div style="font-weight:800;color:#059669;font-size:13px">${fmtWonEok(low)}</div>
-                          </div>
-                          <div style="grid-column:1 / -1;display:flex;justify-content:space-between;gap:6px;flex-wrap:wrap;font-size:11px;color:var(--muted);border-top:1px dashed var(--border);padding-top:5px">
-                            <span>📐 ${x.bldSqms > 0 ? `건물 ${x.bldSqms}㎡(${bldPy}평)` : (x.landSqms > 0 ? `토지 ${x.landSqms}㎡(${landPy}평)` : '면적 상세참조')}</span>
-                            <span>⏰ 마감 ${fmtOnbidDt(x.cltrBidEndDt)}</span>
-                          </div>
-                          <div style="grid-column:1 / -1;display:flex;justify-content:space-between;gap:6px;flex-wrap:wrap;font-size:11px;color:var(--muted)">
-                            <span>🏢 의뢰: ${esc(x.rqstOrgNm || x.orgNm || '캠코')}</span>
-                            <span>🔑 명도: ${esc(x.evcRsbyTrgtCont || '매수자')}</span>
-                          </div>
-                        </div>
-
-                        <div style="display:flex;gap:5px;flex-wrap:wrap">
-                          <button type="button" class="btn btn-sm btn-primary" data-ob-dtl-cltr="${esc(x.cltrMngNo || '')}" data-ob-dtl-pbct="${esc(x.pbctCdtnNo || '')}">⚡ 상세입찰·회차</button>
-                          ${(() => {
-                            const st = trackMap[key]?.status || 0;
-                            const lbl = st === 2 ? '📝 입찰준비' : (st === 1 ? '⭐ 검토중' : '☆ 관심');
-                            const cls = st === 2 ? 'btn-emerald' : (st === 1 ? 'btn-amber' : 'btn-ghost');
-                            return `<button type="button" class="btn btn-sm ${cls}" data-ob-track="${esc(key)}">${lbl}</button>`;
-                          })()}
-                          <button type="button" class="btn btn-sm btn-ghost" data-ob-ics="${esc(key)}" title="입찰마감 캘린더(.ics)">📅 마감</button>
-                          <a class="btn btn-sm btn-ghost" href="https://map.naver.com/p/search/${encodeURIComponent(fullAddr)}" target="_blank" rel="noopener">🗺️</a>
-                          <button type="button" class="btn btn-sm btn-ghost" data-ob-copy="${esc(x.cltrMngNo || '')}" title="물건관리번호 복사">📋</button>
-                        </div>
-                      </div>
-                    `;
-                  }).join('')}
+        <div style="display:grid;grid-template-columns:${showMap && showCards && isWide ? 'minmax(380px,1.05fr) minmax(380px,1.15fr)' : '1fr'};gap:12px;align-items:start">
+          ${showMap ? `
+            <div style="background:var(--surface);border:1px solid var(--border);border-radius:12px;overflow:hidden;position:${isWide && showCards ? 'sticky' : 'static'};top:12px">
+              <div style="padding:8px 11px;background:var(--surface2);border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+                <div style="font-size:12px;font-weight:800">🗺️ 온비드 공매 가격핀 지도 (${fmt(list.length)}개 핀)</div>
+                <div style="display:flex;gap:5px;align-items:center;font-size:10.5px">
+                  <span style="color:#dc2626;font-weight:800">●30%↓</span>
+                  <span style="color:#ea580c;font-weight:800">●50%↓</span>
+                  <span style="color:#059669;font-weight:800">●70%↓</span>
+                  <button type="button" id="btnObMapBase" class="btn btn-sm btn-ghost" style="padding:2px 7px;font-size:11px">${ob.mapBase === 'vsat' ? '🗺️ 일반지도' : '🛰️ 위성지도'}</button>
                 </div>
-              `
-          )}
-        </div>
-
-        ${ob.totalFiltered > ob.pageSize ? `
-          <div style="display:flex;justify-content:center;align-items:center;gap:8px;margin-top:12px">
-            <button id="btnObPrev" class="btn btn-sm btn-ghost" type="button" ${ob.page <= 1 ? 'disabled' : ''}>◀ 이전</button>
-            <span style="font-size:12px;color:var(--muted);font-weight:700">${ob.page} / ${fmt(totalPages)} 페이지 (총 ${fmt(ob.totalFiltered)}건)</span>
-            <button id="btnObNext" class="btn btn-sm btn-ghost" type="button" ${ob.page >= totalPages ? 'disabled' : ''}>다음 ▶</button>
-          </div>
-        ` : ''}
-      </div>
-
-      <div style="background:var(--surface2);border:1px solid var(--border);border-radius:12px;padding:12px">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
-          <div>
-            <strong style="font-size:14px">🔎 물건관리번호 직접 조회 (OnbidCltrBidDtlSrvc2)</strong>
-            <div style="font-size:11px;color:var(--muted)">위 카드 클릭 시 자동 조회되며, 외부에서 확인한 물건관리번호·공매조건번호도 직접 입력할 수 있습니다.</div>
-          </div>
-          <button id="btnObToggleTree" class="btn btn-sm btn-ghost" type="button">${ob.showUsgTree ? '▲ 422종 용도코드 접기' : '🗂️ 422종 용도코드 트리 펼치기'}</button>
-        </div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-          <input id="obCltrNo" class="inp" style="min-width:170px;flex:1 1 170px" placeholder="물건관리번호 (예: 2025-05440-001)" value="${esc(ob.cltrMngNo)}" />
-          <input id="obPbctNo" class="inp" style="min-width:150px;flex:1 1 150px" placeholder="공매조건번호 (예: 6297682)" value="${esc(ob.pbctCdtnNo)}" />
-          <button id="btnObDtlQuery" class="btn btn-amber btn-sm" type="button" ${ob.dtlLoading ? 'disabled' : ''}>${ob.dtlLoading ? '조회 중…' : '⚡ 상세 입찰정보 조회'}</button>
-        </div>
-
-        ${ob.showUsgTree ? `
-          <div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--border)">
-            <div class="chips" style="margin-bottom:10px">
-              ${topCats.map((c) => `<button type="button" class="chip ${String(ob.usgTop) === String(c.ctgrId) ? 'active' : ''}" data-ob-top="${esc(c.ctgrId)}">${esc(c.ctgrNm)} (${esc(c.ctgrId)})</button>`).join('')}
+              </div>
+              <div id="onbidMapCanvas" style="width:100%;height:${ob.viewMode === 'map' ? '560px' : (isWide ? '640px' : '380px')};background:#e2e8f0"></div>
             </div>
-            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:8px">
-              ${subCats.map((sc) => {
-                const kids = leafCats.filter((l) => String(l.upCtgrId) === String(sc.ctgrId));
-                return `
-                  <div style="background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:10px">
-                    <div style="font-size:13px;font-weight:800;margin-bottom:4px">${esc(sc.ctgrNm)} <span style="font-size:11px;color:var(--muted);font-weight:600">#${esc(sc.ctgrId)}</span></div>
-                    <div style="font-size:11px;color:var(--muted);line-height:1.5">${kids.length ? kids.map((k) => `${esc(k.ctgrNm)}(${esc(k.ctgrId)})`).join(' · ') : '세부분류 없음'}</div>
-                  </div>
-                `;
-              }).join('')}
+          ` : ''}
+
+          ${showCards ? `
+            <div>
+              ${ob.loading ? '<div style="padding:36px;text-align:center;color:var(--muted)">🏛️ 캠코 차세대 온비드 실물건 불러오는 중…</div>' : (
+                !list.length
+                  ? '<div style="padding:32px;text-align:center;color:var(--muted);background:var(--surface2);border-radius:12px">설정한 조건(지역·평수·최저가율·금액)에 해당하는 물건이 없습니다. 평수/금액 필터를 넓혀보세요.</div>'
+                  : `
+                    <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:10px">
+                      ${list.map((x) => {
+                        const key = `${x.cltrMngNo}|${x.pbctCdtnNo}`;
+                        const isSel = ob.selectedKey === key;
+                        const apsl = Number(x.apslEvlAmt || 0);
+                        const low = Number(String(x.lowstBidPrcIndctCont || 0).replace(/[^\d]/g, '')) || 0;
+                        const ratio = calcOnbidRatio(x);
+                        const disc = ratio > 0 ? Math.max(0, 100 - ratio) : 0;
+                        const py = calcOnbidPyeong(x);
+                        const fullAddr = x.onbidCltrNm || [x.lctnSdnm, x.lctnSggnm, x.lctnEmdNm].filter(Boolean).join(' ');
+                        const st = trackMap[key]?.status || 0;
+                        const trkLbl = st === 2 ? '📝 입찰준비' : (st === 1 ? '⭐ 검토중' : '☆ 관심');
+                        const trkCls = st === 2 ? 'btn-emerald' : (st === 1 ? 'btn-amber' : 'btn-ghost');
+                        return `
+                          <div style="background:var(--surface);border:${isSel ? '2px solid #2563eb' : '1px solid var(--border)'};border-radius:12px;padding:11px;display:flex;flex-direction:column;gap:8px;box-shadow:${isSel ? '0 4px 14px rgba(37,99,235,0.16)' : 'none'}">
+                            <div style="display:flex;gap:10px;align-items:flex-start">
+                              <div style="width:72px;height:72px;border-radius:10px;overflow:hidden;flex-shrink:0;background:linear-gradient(135deg,#e2e8f0,#cbd5e1);display:flex;align-items:center;justify-content:center;font-size:22px;position:relative">
+                                ${x.thnlImgUrlAdr
+                                  ? `<img src="${esc(x.thnlImgUrlAdr)}" alt="물건사진" loading="lazy" style="width:100%;height:100%;object-fit:cover" onerror="this.style.display='none';this.nextElementSibling.style.display='flex'" /><span style="display:none;width:100%;height:100%;align-items:center;justify-content:center">🏛️</span>`
+                                  : '🏛️'}
+                                ${ratio > 0 ? `<span style="position:absolute;bottom:3px;left:3px;right:3px;text-align:center;font-size:10px;font-weight:800;border-radius:5px;padding:1px 3px;background:${ratio <= 50 ? 'rgba(220,38,38,0.92)' : 'rgba(15,23,42,0.85)'};color:#fff">${ratio}%</span>` : ''}
+                              </div>
+                              <div style="min-width:0;flex:1">
+                                <div style="display:flex;gap:4px;flex-wrap:wrap;margin-bottom:4px">
+                                  <span class="badge" style="background:#eff6ff;color:#1d4ed8">${esc(x.cltrMngNo || '-')}</span>
+                                  <span class="badge" style="background:${x.dspsMthodNm === '매각' ? '#fef2f2' : '#ecfdf5'};color:${x.dspsMthodNm === '매각' ? '#b91c1c' : '#047857'}">${esc(x.dspsMthodNm || '공매')}</span>
+                                  ${py ? `<span class="badge" style="background:#f5f3ff;color:#6d28d9">${py}평</span>` : ''}
+                                  ${x.usbdNft > 0 ? `<span class="badge" style="background:#fef3c7;color:#92400e">유찰 ${x.usbdNft}회</span>` : ''}
+                                </div>
+                                <div style="font-size:13px;font-weight:800;line-height:1.35;word-break:break-word">${esc(x.onbidCltrNm || '-')}</div>
+                                <div style="font-size:11px;color:var(--muted);margin-top:2px">${esc(x.cltrUsgMclsCtgrNm || '부동산')} · ${esc(x.cltrUsgSclsCtgrNm || '')} · #${esc(x.pbctCdtnNo || '-')}</div>
+                              </div>
+                            </div>
+
+                            <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;background:var(--surface2);padding:8px 10px;border-radius:10px;font-size:12px">
+                              <div>
+                                <div style="font-size:10px;color:var(--muted)">감정가</div>
+                                <div style="font-weight:700">${fmtWonEok(apsl)}</div>
+                              </div>
+                              <div>
+                                <div style="font-size:10px;color:var(--muted)">최저입찰가 ${disc > 0 ? `<strong style="color:#dc2626">(${disc}%↓)</strong>` : ''}</div>
+                                <div style="font-weight:800;color:#059669;font-size:13px">${fmtWonEok(low)}</div>
+                              </div>
+                              <div style="grid-column:1 / -1;display:flex;justify-content:space-between;gap:6px;flex-wrap:wrap;font-size:11px;color:var(--muted);border-top:1px dashed var(--border);padding-top:5px">
+                                <span>⏰ 마감 ${fmtOnbidDt(x.cltrBidEndDt)}</span>
+                                <span>🏢 ${esc(x.rqstOrgNm || '캠코')} · 명도 ${esc(x.evcRsbyTrgtCont || '매수자')}</span>
+                              </div>
+                            </div>
+
+                            <div style="display:flex;gap:5px;flex-wrap:wrap">
+                              <button type="button" class="btn btn-sm btn-primary" data-ob-dtl-cltr="${esc(x.cltrMngNo || '')}" data-ob-dtl-pbct="${esc(x.pbctCdtnNo || '')}">⚡ 상세입찰·회차</button>
+                              <button type="button" class="btn btn-sm ${trkCls}" data-ob-track="${esc(key)}">${trkLbl}</button>
+                              <button type="button" class="btn btn-sm btn-ghost" data-ob-ics="${esc(key)}" title="입찰마감 캘린더(.ics)">📅</button>
+                              <a class="btn btn-sm btn-ghost" href="https://map.naver.com/p/search/${encodeURIComponent(fullAddr)}" target="_blank" rel="noopener" title="네이버지도">🗺️</a>
+                              <button type="button" class="btn btn-sm btn-ghost" data-ob-copy="${esc(x.cltrMngNo || '')}" title="물건관리번호 복사">📋</button>
+                            </div>
+                          </div>
+                        `;
+                      }).join('')}
+                    </div>
+                  `
+              )}
+
+              ${ob.totalFiltered > ob.pageSize ? `
+                <div style="display:flex;justify-content:center;align-items:center;gap:8px;margin-top:12px">
+                  <button id="btnObPrev" class="btn btn-sm btn-ghost" type="button" ${ob.page <= 1 ? 'disabled' : ''}>◀ 이전</button>
+                  <span style="font-size:12px;color:var(--muted);font-weight:700">${ob.page} / ${fmt(totalPages)} 페이지 (총 ${fmt(ob.totalFiltered)}건)</span>
+                  <button id="btnObNext" class="btn btn-sm btn-ghost" type="button" ${ob.page >= totalPages ? 'disabled' : ''}>다음 ▶</button>
+                </div>
+              ` : ''}
             </div>
+          ` : ''}
+        </div>
+
+        <div style="background:var(--surface2);border:1px solid var(--border);border-radius:12px;padding:12px">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+            <div>
+              <strong style="font-size:14px">🔎 물건관리번호 직접 조회 (OnbidCltrBidDtlSrvc2)</strong>
+              <div style="font-size:11px;color:var(--muted)">위 카드·지도 핀 클릭 시 자동 조회되며, 외부에서 확인한 물건관리번호·공매조건번호도 직접 조회 가능합니다.</div>
+            </div>
+            <button id="btnObToggleTree" class="btn btn-sm btn-ghost" type="button">${ob.showUsgTree ? '▲ 422종 용도코드 접기' : '🗂️ 422종 용도코드 트리 펼치기'}</button>
           </div>
-        ` : ''}
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+            <input id="obCltrNo" class="inp" style="min-width:170px;flex:1 1 170px" placeholder="물건관리번호 (예: 2026-18154-001)" value="${esc(ob.cltrMngNo)}" />
+            <input id="obPbctNo" class="inp" style="min-width:150px;flex:1 1 150px" placeholder="공매조건번호 (예: 6258455)" value="${esc(ob.pbctCdtnNo)}" />
+            <button id="btnObDtlQuery" class="btn btn-amber btn-sm" type="button" ${ob.dtlLoading ? 'disabled' : ''}>${ob.dtlLoading ? '조회 중…' : '⚡ 상세 입찰정보 조회'}</button>
+          </div>
+
+          ${ob.showUsgTree ? `
+            <div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--border)">
+              <div class="chips" style="margin-bottom:10px">
+                ${topCats.map((c) => `<button type="button" class="chip ${String(ob.usgTop) === String(c.ctgrId) ? 'active' : ''}" data-ob-top="${esc(c.ctgrId)}">${esc(c.ctgrNm)} (${esc(c.ctgrId)})</button>`).join('')}
+              </div>
+              <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:8px">
+                ${subCats.map((sc) => {
+                  const kids = leafCats.filter((l) => String(l.upCtgrId) === String(sc.ctgrId));
+                  return `
+                    <div style="background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:10px">
+                      <div style="font-size:13px;font-weight:800;margin-bottom:4px">${esc(sc.ctgrNm)} <span style="font-size:11px;color:var(--muted);font-weight:600">#${esc(sc.ctgrId)}</span></div>
+                      <div style="font-size:11px;color:var(--muted);line-height:1.5">${kids.length ? kids.map((k) => `${esc(k.ctgrNm)}(${esc(k.ctgrId)})`).join(' · ') : '세부분류 없음'}</div>
+                    </div>
+                  `;
+                }).join('')}
+              </div>
+            </div>
+          ` : ''}
+        </div>
       </div>
     </div>
   `;
 
+  const host = $('mainStage');
+  host.querySelectorAll('[data-ob-view]').forEach((b) => {
+    b.addEventListener('click', () => { ob.viewMode = b.dataset.obView; renderOnbidTab(); });
+  });
+  $('btnObToggleViz')?.addEventListener('click', () => { ob.showViz = !ob.showViz; renderOnbidTab(); });
+  $('btnObMapBase')?.addEventListener('click', () => { ob.mapBase = ob.mapBase === 'vsat' ? 'vbase' : 'vsat'; renderOnbidTab(); });
   host.querySelectorAll('[data-ob-prpt]').forEach((b) => {
     b.addEventListener('click', () => { ob.prptDivCd = b.dataset.obPrpt; ob.page = 1; ob.totalAll = 0; fetchOnbidData(); });
   });
@@ -10342,9 +10590,8 @@ function renderBidOnbidBody() {
     b.addEventListener('click', () => { ob.pvctTrgtYn = b.dataset.obPvct; ob.page = 1; ob.totalAll = 0; fetchOnbidData(); });
   });
   host.querySelectorAll('[data-ob-dsps]').forEach((b) => {
-    b.addEventListener('click', () => { ob.dspsFilter = b.dataset.obDsps; renderBidOnbidBody(); });
+    b.addEventListener('click', () => { ob.dspsFilter = b.dataset.obDsps; renderOnbidTab(); });
   });
-  $('btnObHalfOnly')?.addEventListener('click', () => { ob.halfOnly = !ob.halfOnly; renderBidOnbidBody(); });
   host.querySelectorAll('[data-ob-watch-sd]').forEach((btn) => {
     btn.addEventListener('click', () => {
       ob.sdnm = btn.dataset.obWatchSd || '';
@@ -10353,10 +10600,22 @@ function renderBidOnbidBody() {
       fetchOnbidData();
     });
   });
+  host.querySelectorAll('[data-ob-py]').forEach((b) => {
+    b.addEventListener('click', () => {
+      ob.pyPreset = b.dataset.obPy;
+      ob.minPy = Number(b.dataset.obPyMin) || 0;
+      ob.maxPy = Number(b.dataset.obPyMax) || 0;
+      renderOnbidTab();
+    });
+  });
+  $('obMinPyInp')?.addEventListener('change', (e) => { ob.minPy = Number(e.target.value) || 0; ob.pyPreset = 'custom'; renderOnbidTab(); });
+  $('obMaxPyInp')?.addEventListener('change', (e) => { ob.maxPy = Number(e.target.value) || 0; ob.pyPreset = 'custom'; renderOnbidTab(); });
   $('obSdSel')?.addEventListener('change', (e) => { ob.sdnm = e.target.value; ob.sggnm = ''; ob.page = 1; fetchOnbidData(); });
   $('obSggInp')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') { ob.sggnm = e.target.value.trim(); ob.page = 1; fetchOnbidData(); } });
-  $('obQInp')?.addEventListener('input', (e) => { ob.q = e.target.value; renderBidOnbidBody(); });
-  $('obSortSel')?.addEventListener('change', (e) => { ob.sort = e.target.value; renderBidOnbidBody(); });
+  $('obQInp')?.addEventListener('input', (e) => { ob.q = e.target.value; renderOnbidTab(); });
+  $('obMaxRatioSel')?.addEventListener('change', (e) => { ob.maxRatio = Number(e.target.value) || 100; renderOnbidTab(); });
+  $('obMaxEokSel')?.addEventListener('change', (e) => { ob.maxPriceEok = Number(e.target.value) || 0; renderOnbidTab(); });
+  $('obSortSel')?.addEventListener('change', (e) => { ob.sort = e.target.value; renderOnbidTab(); });
   $('btnOnbidSearch')?.addEventListener('click', () => {
     ob.sdnm = $('obSdSel')?.value || '';
     ob.sggnm = ($('obSggInp')?.value || '').trim();
@@ -10367,8 +10626,8 @@ function renderBidOnbidBody() {
   $('btnOnbidCsv')?.addEventListener('click', () => {
     downloadCsv(
       `nexusone_onbid_${ob.prptDivCd}_${ob.sdnm || 'all'}_${new Date().toISOString().slice(0, 10)}.csv`,
-      ['물건관리번호', '공매조건번호', '재산유형', '처분방식', '상태', '용도', '물건명', '감정가', '최저입찰가', '최저가율(%)', '유찰횟수', '입찰마감', '의뢰기관'],
-      list.map((x) => [x.cltrMngNo || '', x.pbctCdtnNo || '', x.prptDivNm || '', x.dspsMthodNm || '', x.pbctStatNm || '', `${x.cltrUsgMclsCtgrNm || ''}/${x.cltrUsgSclsCtgrNm || ''}`, x.onbidCltrNm || '', x.apslEvlAmt || 0, x.lowstBidPrcIndctCont || 0, calcOnbidRatio(x), x.usbdNft || 0, fmtOnbidDt(x.cltrBidEndDt), x.rqstOrgNm || ''])
+      ['물건관리번호', '공매조건번호', '재산유형', '처분방식', '용도', '평수', '물건명', '감정가', '최저입찰가', '최저가율(%)', '유찰횟수', '입찰마감', '의뢰기관'],
+      list.map((x) => [x.cltrMngNo || '', x.pbctCdtnNo || '', x.prptDivNm || '', x.dspsMthodNm || '', `${x.cltrUsgMclsCtgrNm || ''}/${x.cltrUsgSclsCtgrNm || ''}`, calcOnbidPyeong(x), x.onbidCltrNm || '', x.apslEvlAmt || 0, x.lowstBidPrcIndctCont || 0, calcOnbidRatio(x), x.usbdNft || 0, fmtOnbidDt(x.cltrBidEndDt), x.rqstOrgNm || ''])
     );
     toast(`📥 온비드 실물건 ${fmt(list.length)}건 CSV 다운로드 완료`);
   });
@@ -10386,11 +10645,11 @@ function renderBidOnbidBody() {
     navigator.clipboard?.writeText(`${ob.cltrMngNo} (공매조건 #${ob.pbctCdtnNo})`).then(() => toast('📋 물건관리번호·공매조건번호 복사 완료'));
   });
   $('btnObCloseDtl')?.addEventListener('click', () => {
-    ob.dtlData = null; ob.dtlMsg = ''; ob.selectedKey = ''; renderBidOnbidBody();
+    ob.dtlData = null; ob.dtlMsg = ''; ob.selectedKey = ''; renderOnbidTab();
   });
-  $('btnObToggleTree')?.addEventListener('click', () => { ob.showUsgTree = !ob.showUsgTree; renderBidOnbidBody(); });
+  $('btnObToggleTree')?.addEventListener('click', () => { ob.showUsgTree = !ob.showUsgTree; renderOnbidTab(); });
   host.querySelectorAll('[data-ob-top]').forEach((b) => {
-    b.addEventListener('click', () => { ob.usgTop = b.dataset.obTop; renderBidOnbidBody(); });
+    b.addEventListener('click', () => { ob.usgTop = b.dataset.obTop; renderOnbidTab(); });
   });
   $('btnObDtlQuery')?.addEventListener('click', () => {
     fetchOnbidBidDetail($('obCltrNo')?.value, $('obPbctNo')?.value);
@@ -10401,14 +10660,11 @@ function renderBidOnbidBody() {
   });
   $('btnObOpenWatchModal')?.addEventListener('click', () => openWatchAlertModal());
   $('btnObSaveOpts')?.addEventListener('click', () => saveCurrentOnbidOpts(ob));
-  $('btnObTrackedOnly')?.addEventListener('click', () => { ob.trackedOnly = !ob.trackedOnly; renderBidOnbidBody(); });
-  $('obMaxRatioSel')?.addEventListener('change', (e) => { ob.maxRatio = Number(e.target.value) || 100; renderBidOnbidBody(); });
-  $('obMaxEokSel')?.addEventListener('change', (e) => { ob.maxPriceEok = Number(e.target.value) || 0; renderBidOnbidBody(); });
+  $('btnObTrackedOnly')?.addEventListener('click', () => { ob.trackedOnly = !ob.trackedOnly; renderOnbidTab(); });
   host.querySelectorAll('[data-ob-preset]').forEach((b) => {
     b.addEventListener('click', () => {
       const p = b.dataset.obPreset;
-      ob.trackedOnly = false;
-      ob.page = 1;
+      ob.trackedOnly = false; ob.page = 1; ob.minPy = 0; ob.maxPy = 0; ob.pyPreset = '';
       if (p === 'super50') {
         ob.prptDivCd = '0007'; ob.pvctTrgtYn = 'N'; ob.dspsFilter = '매각'; ob.maxRatio = 50; ob.maxPriceEok = 0; ob.q = ''; ob.sort = 'ratio';
         toast('🔥 [반값 급매 50%↓] 프리셋 적용!');
@@ -10428,7 +10684,7 @@ function renderBidOnbidBody() {
   host.querySelectorAll('[data-ob-track]').forEach((b) => {
     b.addEventListener('click', () => {
       const target = ob.items.find((x) => `${x.cltrMngNo}|${x.pbctCdtnNo}` === b.dataset.obTrack);
-      if (target) { cycleOnbidTrack(target); renderBidOnbidBody(); }
+      if (target) { cycleOnbidTrack(target); renderOnbidTab(); }
     });
   });
   host.querySelectorAll('[data-ob-ics]').forEach((b) => {
@@ -10437,6 +10693,10 @@ function renderBidOnbidBody() {
       if (target) downloadOnbidIcs(target);
     });
   });
+
+  if (showMap && !ob.loading) {
+    mountOnbidMap(list);
+  }
 }
 
 async function renderBidBuildersBody() {

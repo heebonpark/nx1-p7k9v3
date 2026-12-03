@@ -3849,6 +3849,8 @@ const S = {
     loading: false, loaded: false, snapInfo: '',
     selectedKey: '', cltrMngNo: '', pbctCdtnNo: '', dtlLoading: false, dtlData: null, dtlMsg: '', dtlItem: null,
     leafletMap: null, leafletLayer: null, geoCache: {},
+    chartInst: null,
+    calcByKey: {},
   },
   bidHideCancelled: true, bidMyKwOnly: false, bidMyBizOnly: false,
   bidFilterOpen: window.innerWidth > 820,
@@ -10040,7 +10042,7 @@ function mountOnbidMap(list) {
   } else if (coords.length === 1) {
     map.setView(coords[0], 14);
   }
-  setTimeout(() => { try { map.invalidateSize(); } catch {} }, 120);
+  setTimeout(() => { try { if (ob.leafletMap === map && el.isConnected && map._loaded) map.invalidateSize(false); } catch {} }, 120);
 
   // Background VWorld exact geocoding for top 10 items without blocking render
   const vwKey = typeof getApiKeys === 'function' ? getApiKeys().vworldKey : '';
@@ -10160,94 +10162,534 @@ function renderOnbidVizHtml(list) {
   `;
 }
 
+// ===== v70 온비드 실전 의사결정 지원 4대 엔진 (매력도 100점 선별 · 5안 시나리오 · 4대 체크리스트 · Chart.js + HTML/XLSX) =====
+function scoreOnbidItem(item) {
+  const nm = String(item.onbidCltrNm || '');
+  const usg = `${item.cltrUsgMclsCtgrNm || ''} ${item.cltrUsgSclsCtgrNm || ''}`;
+  const sq = Number(item.bldSqms || 0) > 0 ? Number(item.bldSqms) : Number(item.landSqms || 0);
+  const ratio = calcOnbidRatio(item);
+  const tags = [];
+
+  // 1) 물건 유형 및 환금성 (35점)
+  const isShare = /지분|공유지분|\d+\/\d+/.test(nm);
+  const isMicroShop = /판매|상가|근린|점포/.test(usg + nm) && sq > 0 && sq < 20;
+  let typeScore = 16;
+  let isExcluded = false;
+  if (isShare || isMicroShop) {
+    typeScore = isShare ? 5 : 8;
+    isExcluded = true;
+    tags.push(isShare ? '⚠️지분물건 감점' : '⚠️초소형상가 감점');
+  } else if (/아파트/.test(usg + nm)) {
+    const isMajorBrand = /현대|래미안|자이|푸르지오|롯데캐슬|아이파크|힐스테이트|e편한|더샵|아크로|반포|압구정|잠실|은마|주공|단지/.test(nm);
+    typeScore = isMajorBrand ? 35 : 30;
+    tags.push(isMajorBrand ? '🏢대단지아파트' : '🏠아파트');
+  } else if (/근린|상가|업무/.test(usg + nm)) {
+    const isGoodShop = (/1층|제1층/.test(nm) || sq >= 33);
+    typeScore = isGoodShop ? 24 : 18;
+    tags.push(isGoodShop ? '🏪우량근린(1층/33㎡+)' : '🏬근린/업무');
+  } else if (/다세대|빌라|연립|주택|오피스텔/.test(usg + nm)) {
+    typeScore = /오피스텔/.test(usg + nm) ? 19 : 15;
+    tags.push(/오피스텔/.test(usg + nm) ? '🏙️오피스텔' : '🏘️다세대/빌라');
+  } else {
+    typeScore = 14;
+    tags.push('📦기타부동산');
+  }
+
+  // 2) 입지 및 역세권 가점 (25점)
+  const locStr = `${item.lctnSdnm || ''} ${item.lctnSggnm || ''} ${item.lctnEmdNm || ''} ${nm}`;
+  let locScore = 10;
+  if (/강남구|서초구|송파구|용산구|성동구|마포구|분당구|과천시|압구정|청담|대치|삼성동|역삼|반포|잠실|여의도|판교/.test(locStr)) {
+    locScore = 25;
+    tags.push('📍핵심입지(25)');
+  } else if (/서울특별시|성남시|수원시|용인시|고양시|하남시|광명시|안양시|인천광역시|경기도/.test(locStr)) {
+    locScore = /역|역세권|서울/.test(locStr) ? 21 : 18;
+    tags.push('🚇수도권입지');
+  } else if (/부산|대구|대전|광주|울산|세종/.test(locStr)) {
+    locScore = 15;
+  }
+
+  // 3) 가격 메리트 및 유찰 구간 (25점)
+  let priceScore = 10;
+  if (ratio >= 50 && ratio <= 75) {
+    priceScore = 25;
+    tags.push('💎황금구간(50~75%)');
+  } else if (ratio >= 10 && ratio <= 30) {
+    priceScore = 23;
+    tags.push('🔥초급매(10~30%·권리필수)');
+  } else if (ratio > 30 && ratio < 50) {
+    priceScore = 22;
+    tags.push('⚡반값구간');
+  } else if (ratio > 75 && ratio <= 90) {
+    priceScore = 14;
+  } else {
+    priceScore = 8;
+  }
+
+  // 4) 권리·명도 리스크 감점 (-15점)
+  let riskPenalty = 0;
+  const isSeized = item.prptDivCd === '0007' || /압류/.test(item.prptDivNm || '');
+  const isBuyerEvict = /매수/.test(item.evcRsbyTrgtCont || '매수자');
+  if (isSeized && isBuyerEvict) riskPenalty -= 8;
+  else if (isBuyerEvict) riskPenalty -= 4;
+  if (ratio > 0 && ratio <= 25) riskPenalty -= 4; // 선순위 인수 리스크 반영
+  if (Number(item.usbdNft || 0) >= 5) riskPenalty -= 3;
+  riskPenalty = Math.max(-15, riskPenalty);
+
+  const total = Math.max(0, Math.min(100, typeScore + locScore + priceScore + riskPenalty));
+  const grade = total >= 80 ? 'S' : (total >= 68 ? 'A' : (total >= 55 ? 'B' : 'C'));
+  return { total, typeScore, locScore, priceScore, riskPenalty, grade, isExcluded, tags };
+}
+
+function avoidRoundFigureWon(won, minWon) {
+  // 끝자리 350만원 또는 850만원 단위로 라운드 피겨 회피
+  const base = Math.max(won, minWon);
+  const man = Math.round(base / 10000);
+  if (man < 1000) {
+    // 1천만원 미만 소액 물건은 끝자리 35만/85만 회피
+    const unit100 = Math.floor(man / 100) * 100;
+    const cand1 = unit100 + 35;
+    const cand2 = unit100 + 85;
+    const picked = (cand1 * 10000 >= minWon && cand1 >= man) ? cand1 : (cand2 * 10000 >= minWon ? cand2 : unit100 + 135);
+    return picked * 10000;
+  }
+  const unit1000 = Math.floor(man / 1000) * 1000;
+  const rem = man - unit1000;
+  let adjMan = rem <= 350 ? unit1000 + 350 : (rem <= 850 ? unit1000 + 850 : unit1000 + 1350);
+  if (adjMan * 10000 < minWon) adjMan += 500;
+  return adjMan * 10000;
+}
+
+function getDefaultOnbidCalc(item) {
+  const apsl = Number(item?.apslEvlAmt || 0);
+  const low = Number(String(item?.lowstBidPrcIndctCont || 0).replace(/[^\d]/g, '')) || 0;
+  const ratio = calcOnbidRatio(item || {});
+  const isApt = /아파트|주택|다세대|빌라/.test(`${item?.cltrUsgMclsCtgrNm || ''} ${item?.cltrUsgSclsCtgrNm || ''} ${item?.onbidCltrNm || ''}`);
+  const estMarketMan = Math.round((apsl * 0.92) / 10000) || Math.round((low * 1.3) / 10000);
+  // 초저가(<=30%) 압류재산은 선순위 보증금 AI 추정치 제안
+  const aiSeniorMan = (ratio > 0 && ratio <= 30 && apsl > 0) ? Math.round((apsl * 0.35) / 10000) : 0;
+  return {
+    estMarketMan,
+    seniorDepositMan: aiSeniorMan,
+    seniorAppliedY: 'N', // Y: 배분요구함, N: 미배분/전액인수 주의
+    evictMode: 'nego', // nego(협의 400만) | lawsuit(명도소송 1500만)
+    evictCostMan: 400,
+    unpaidFeeMan: isApt ? 300 : 200,
+    taxRatePct: isApt ? 3.5 : 4.6,
+    repairCostMan: isApt ? 1500 : 800,
+    chk1: false, chk2: false, chk3: false, chk4: false,
+  };
+}
+
+function getOnbidCalcState(ob, item) {
+  const key = `${item?.cltrMngNo || ob.cltrMngNo}|${item?.pbctCdtnNo || ob.pbctCdtnNo}`;
+  if (!ob.calcByKey[key]) ob.calcByKey[key] = getDefaultOnbidCalc(item);
+  return ob.calcByKey[key];
+}
+
+function calcOnbidBidScenarios(item, calc) {
+  const apsl = Number(item?.apslEvlAmt || 0);
+  const low = Number(String(item?.lowstBidPrcIndctCont || 0).replace(/[^\d]/g, '')) || 10000000;
+  const market = Math.max(low, (Number(calc.estMarketMan) || 0) * 10000);
+  const senior = calc.seniorAppliedY === 'Y' ? 0 : (Number(calc.seniorDepositMan) || 0) * 10000;
+  const evict = (calc.evictMode === 'lawsuit' ? 1500 : (Number(calc.evictCostMan) || 400)) * 10000;
+  const unpaid = (Number(calc.unpaidFeeMan) || 0) * 10000;
+  const repair = (Number(calc.repairCostMan) || 0) * 10000;
+  const taxRate = (Number(calc.taxRatePct) || 4.6) / 100;
+  const fixedExtras = evict + unpaid + repair;
+
+  // 5안 [손익분기 상한선 (Max Bid)]: bid * (1 + taxRate) + senior + fixedExtras = market
+  const maxBidRaw = Math.max(low, Math.floor((market - senior - fixedExtras) / (1 + taxRate)));
+
+  // 1안 [초저가 단독 노림형]: 최저가 대비 +1.1% 방어 입찰가
+  const bid1 = Math.round((low * 1.011) / 10000) * 10000;
+
+  // 2안 [보수적 안전마진 확보형]: 순수익 1.5억~2억(소액 물건은 시세의 18%) 확보 구간
+  const targetConsMargin = market >= 1000000000 ? 180000000 : Math.max(30000000, Math.round(market * 0.18));
+  const bid2Raw = Math.max(bid1, Math.min(maxBidRaw, Math.floor((market - targetConsMargin - senior - fixedExtras) / (1 + taxRate))));
+  const bid2 = Math.round(bid2Raw / 100000) * 100000;
+
+  // 3안 [균형형 적정 낙찰가 - 최종 추천]: 2안과 4안 사이 균형 + 라운드 피겨 회피(350만/850만)
+  const targetBalMargin = market >= 1000000000 ? 120000000 : Math.max(20000000, Math.round(market * 0.12));
+  const bid3Raw = Math.max(bid2, Math.min(maxBidRaw, Math.floor((market - targetBalMargin - senior - fixedExtras) / (1 + taxRate))));
+  const bid3 = Math.min(maxBidRaw, avoidRoundFigureWon(bid3Raw, low));
+
+  // 4안 [공격적 낙찰 우선형]: 실거주·장기보유 목적 (안전마진 6% 구간)
+  const targetAggMargin = Math.round(market * 0.06);
+  const bid4Raw = Math.max(bid3, Math.min(maxBidRaw, Math.floor((market - targetAggMargin - senior - fixedExtras) / (1 + taxRate))));
+  const bid4 = Math.round(bid4Raw / 100000) * 100000;
+
+  const bid5 = maxBidRaw;
+
+  const mkRow = (id, name, badge, desc, bid, isRec = false) => {
+    const tax = Math.round(bid * taxRate);
+    const extras = tax + fixedExtras;
+    const totalCost = bid + senior + extras;
+    const netProfit = market - totalCost;
+    const roi = totalCost > 0 ? +((netProfit / totalCost) * 100).toFixed(1) : 0;
+    const vsApsl = apsl > 0 ? Math.round((bid / apsl) * 100) : 0;
+    const deposit = Math.round(bid * 0.1);
+    return { id, name, badge, desc, bid, deposit, senior, tax, extras, totalCost, netProfit, roi, vsApsl, isRec };
+  };
+
+  const rows = [
+    mkRow(1, '1안 · 초저가 단독 노림형', '방어 +1.1%', '단독 응찰 또는 차기 유찰 방어용 최저선 입찰', bid1),
+    mkRow(2, '2안 · 보수적 안전마진형', '고마진 확보', '모든 부대비용·명도비 차감 후 1.5~2억(18%+) 순수익 구간', bid2),
+    mkRow(3, '3안 · 균형형 적정 낙찰가', '★ 최종 추천', '경쟁자 따돌림 + 끝자리 350/850만 라운드피겨 회피 + 안전마진', bid3, true),
+    mkRow(4, '4안 · 공격적 낙찰 우선형', '실거주·장기', '경쟁 치열 시 실거주·장기보유 목적 상향 낙찰 전략', bid4),
+    mkRow(5, '5안 · 손익분기 상한선', 'Max Bid', '취득세·수리비·명도비·인수보증금 포함 절대 초과 금지선', bid5),
+  ];
+  const rec = rows[2];
+  const ratio = calcOnbidRatio(item || {});
+  const reasons = [
+    `① 회차 경쟁 예측: 현재 감정가 대비 ${ratio || '-'}%(유찰 ${item?.usbdNft || 0}회) 구간으로, 최저가(${fmtWonEok(low)}) 근접 구간 응찰 집중을 감안해 1·2안 대비 전략적 상향 배치`,
+    `② 라운드 피겨 회피 전략: 최종 추천가 ${fmtWonEok(rec.bid)} (끝자리 350/850만 단위 미세 조정)으로 정액(${fmtWonShort(Math.floor(rec.bid / 10000000) * 10000000)}) 응찰자 대비 근소차 낙찰 확률 극대화`,
+    `③ 실질 원가 & 안전마진: 총 매입원가 ${fmtWonEok(rec.totalCost)} (입찰가+인수보증금+부대비용) vs 예상 급매가 ${fmtWonEok(market)} → 예상 순수익 ${rec.netProfit >= 0 ? '+' : ''}${fmtWonEok(rec.netProfit)} (ROI ${rec.roi}%)`,
+  ];
+  return { apsl, low, market, senior, evict, unpaid, repair, taxRate, rows, rec, reasons };
+}
+
+function mountOnbidScenarioChart(scen) {
+  const canvas = $('onbidScenarioChartCanvas');
+  const ob = S.onbid;
+  if (!canvas || typeof window.Chart === 'undefined') return;
+  if (ob.chartInst) {
+    try { ob.chartInst.destroy(); } catch {}
+    ob.chartInst = null;
+  }
+  const toEok = (w) => +(w / 100000000).toFixed(2);
+  const labels = ['1안(초저가)', '2안(보수적)', '3안(★추천)', '4안(공격적)', '5안(상한선)'];
+  ob.chartInst = new window.Chart(canvas.getContext('2d'), {
+    type: 'bar',
+    data: {
+      labels,
+      datasets: [
+        { label: '입찰가(억)', data: scen.rows.map((r) => toEok(r.bid)), backgroundColor: scen.rows.map((r) => r.isRec ? '#38bdf8' : '#3b82f6'), stack: 'cost' },
+        { label: '선순위 인수보증금(억)', data: scen.rows.map((r) => toEok(r.senior)), backgroundColor: '#f59e0b', stack: 'cost' },
+        { label: '부대비용(취득세·명도·체납·수리)', data: scen.rows.map((r) => toEok(r.extras)), backgroundColor: '#94a3b8', stack: 'cost' },
+        { label: '예상 시세(급매가)', data: labels.map(() => toEok(scen.market)), type: 'line', borderColor: '#10b981', backgroundColor: '#10b981', borderWidth: 2.5, borderDash: [6, 4], pointRadius: 3, fill: false, order: 0 },
+      ],
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: {
+        legend: { labels: { color: '#cbd5e1', font: { family: "'Malgun Gothic', '맑은 고딕', sans-serif", size: 11 } } },
+        tooltip: { callbacks: { label: (ctx) => `${ctx.dataset.label}: ${ctx.parsed.y}억` } },
+      },
+      scales: {
+        x: { stacked: true, ticks: { color: '#e2e8f0', font: { family: "'Malgun Gothic', '맑은 고딕', sans-serif", size: 11, weight: 'bold' } }, grid: { color: 'rgba(148,163,184,0.12)' } },
+        y: { stacked: true, ticks: { color: '#cbd5e1', callback: (v) => `${v}억` }, grid: { color: 'rgba(148,163,184,0.15)' } },
+      },
+    },
+  });
+}
+
+function downloadOnbidHtmlReport(ob, item, scen, calc, score, rounds) {
+  const title = item?.onbidCltrNm || ob.cltrMngNo;
+  const html = `<!doctype html>
+<html lang="ko"><head><meta charset="utf-8" />
+<title>온비드 실전 입찰전략 브리핑 - ${esc(ob.cltrMngNo)}</title>
+<style>
+  body{margin:0;padding:24px;background:#f1f5f9;color:#0f172a;font-family:'Malgun Gothic','맑은 고딕',sans-serif;line-height:1.55}
+  .wrap{max-width:940px;margin:0 auto;background:#fff;border:1px solid #cbd5e1;border-radius:12px;overflow:hidden}
+  .hero{background:#0f172a;color:#f8fafc;padding:22px 26px}
+  .sec{padding:18px 26px;border-bottom:1px solid #e2e8f0}
+  h2{margin:0 0 10px;font-size:15px;color:#0f172a;border-left:4px solid #1e3a8a;padding-left:8px}
+  table{width:100%;border-collapse:collapse;font-size:12.5px}
+  th,td{border:1px solid #cbd5e1;padding:8px 10px}
+  th{background:#f8fafc;text-align:center}
+  .num{text-align:center;font-weight:700}
+  .unit{text-align:right;font-weight:700;white-space:nowrap}
+  .rec{background:#eff6ff;font-weight:800}
+  .box{background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;padding:12px;margin-top:8px;font-size:12.5px}
+  @media print{body{padding:0;background:#fff}.wrap{border:none}}
+</style></head><body>
+<div class="wrap">
+  <div class="hero">
+    <div style="font-size:12px;color:#93c5fd">NEXUSONE PRO · 캠코 온비드 실전 입찰전략 브리핑 리포트 (${new Date().toISOString().slice(0, 10)})</div>
+    <h1 style="margin:6px 0;font-size:20px">[${esc(ob.cltrMngNo)}] ${esc(title)}</h1>
+    <div style="font-size:13px;color:#cbd5e1">투자매력도: <b>${score.total}/100점 (${score.grade}등급)</b> · 감정가 ${fmtWonEok(scen.apsl)} · 최저가 ${fmtWonEok(scen.low)} · 예상 급매시세 ${fmtWonEok(scen.market)}</div>
+  </div>
+  <div class="sec">
+    <h2>1. 최종 추천 입찰가 (3안 균형형) & 핵심 선정 근거</h2>
+    <div class="box" style="background:#0f172a;color:#f8fafc">
+      <div style="font-size:18px;font-weight:900;color:#38bdf8">★ 최종 추천 입찰가: ${fmtWonEok(scen.rec.bid)} <span style="font-size:13px;color:#fde68a">(입찰보증금 10%: ${fmtWonEok(scen.rec.deposit)})</span></div>
+      <div style="margin-top:8px;font-size:12.5px;color:#e2e8f0">${scen.reasons.map((r) => `<div>${esc(r)}</div>`).join('')}</div>
+    </div>
+  </div>
+  <div class="sec">
+    <h2>2. 5가지 입찰 금액 시나리오 비교표</h2>
+    <table>
+      <thead><tr><th>시나리오</th><th>입찰가</th><th>보증금(10%)</th><th>선순위인수</th><th>부대비용</th><th>총 매입원가</th><th>예상 순수익</th><th>ROI</th></tr></thead>
+      <tbody>
+        ${scen.rows.map((r) => `<tr class="${r.isRec ? 'rec' : ''}"><td><b>${esc(r.name)}</b></td><td class="unit">${fmtWonEok(r.bid)}</td><td class="unit">${fmtWonEok(r.deposit)}</td><td class="unit">${fmtWonEok(r.senior)}</td><td class="unit">${fmtWonEok(r.extras)}</td><td class="unit">${fmtWonEok(r.totalCost)}</td><td class="unit" style="color:${r.netProfit >= 0 ? '#059669' : '#dc2626'}">${fmtWonEok(r.netProfit)}</td><td class="num">${r.roi}%</td></tr>`).join('')}
+      </tbody>
+    </table>
+  </div>
+  <div class="sec">
+    <h2>3. 입찰 전 4대 필수 권리분석 체크리스트</h2>
+    <div class="box">
+      <div>[${calc.chk1 ? '완료' : '미확인'}] 1) 배분요구 종기일 & 선순위 임차인 배분요구 여부: <b>${calc.seniorAppliedY}</b> (반영 인수액: ${fmtWonEok(scen.senior)})</div>
+      <div>[${calc.chk2 ? '완료' : '미확인'}] 2) 압류재산 인도명령 불가 대응: <b>${calc.evictMode === 'lawsuit' ? '명도소송 6~12개월 (1,500만)' : `조기 협의 이사비 (${calc.evictCostMan}만)`}</b></div>
+      <div>[${calc.chk3 ? '완료' : '미확인'}] 3) 공용부분 체납 관리비 관리사무소 확인 (반영액: ${fmtWonEok(scen.unpaid)})</div>
+      <div>[${calc.chk4 ? '완료' : '미확인'}] 4) 잔금 납부 기한(30일 일시불) & 경락잔금대출 가한도 사전 심사</div>
+      <div style="margin-top:8px;color:#475569">참고 가이드: 온비드 공식채널 (https://www.youtube.com/channel/UCkzxJZSiJThYL34ajiCyVJQ) · 압류재산 권리분석 (https://www.youtube.com/watch?v=KCz_gCP2Pfo)</div>
+    </div>
+  </div>
+  ${rounds.length ? `<div class="sec"><h2>4. 회차별 입찰·개찰 일정 (${rounds.length}개 회차)</h2><table><thead><tr><th>회차</th><th>입찰기간</th><th>개찰일시</th><th>최저입찰가</th></tr></thead><tbody>${rounds.map((r) => `<tr><td class="num">${esc(r.pbctNsq || '-')}차</td><td class="num">${fmtOnbidDt(r.cltrBidBgngDt)} ~ ${fmtOnbidDt(r.cltrBidEndDt)}</td><td class="num">${fmtOnbidDt(r.cltrOpbdDt)}</td><td class="unit">${fmtWonEok(r.lowstBidPrcIndctCont)}</td></tr>`).join('')}</tbody></table></div>` : ''}
+</div></body></html>`;
+  const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `onbid_report_${ob.cltrMngNo || 'strategy'}.html`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+  toast('📄 단일 오프라인 HTML 브리핑 리포트 다운로드 완료!');
+}
+
+function downloadOnbidXlsxReport(ob, item, scen, calc, score, rounds, list) {
+  if (typeof window.XLSX === 'undefined') {
+    toast('⚠️ 엑셀 라이브러리 로딩 중입니다. 잠시 후 다시 시도하세요.');
+    return;
+  }
+  const wb = window.XLSX.utils.book_new();
+  const ws1Data = [
+    ['물건관리번호', ob.cltrMngNo, '공매조건번호', ob.pbctCdtnNo],
+    ['물건명', item?.onbidCltrNm || '-', '투자매력도 점수', `${score.total}/100 (${score.grade})`],
+    ['감정가(원)', scen.apsl, '예상 급매시세(원)', scen.market],
+    ['최종 추천가(3안)', scen.rec.bid, '필요 보증금(10%)', scen.rec.deposit],
+    ['추천근거 1', scen.reasons[0]],
+    ['추천근거 2', scen.reasons[1]],
+    ['추천근거 3', scen.reasons[2]],
+    [],
+    ['시나리오', '입찰가(원)', '보증금10%(원)', '선순위인수(원)', '취득세(원)', '총부대비용(원)', '총매입원가(원)', '예상순수익(원)', 'ROI(%)'],
+    ...scen.rows.map((r) => [r.name, r.bid, r.deposit, r.senior, r.tax, r.extras, r.totalCost, r.netProfit, r.roi]),
+  ];
+  window.XLSX.utils.book_append_sheet(wb, window.XLSX.utils.aoa_to_sheet(ws1Data), '최종추천_5안시나리오');
+
+  const ws2Data = [
+    ['항목', '확인여부', '설정값/메모'],
+    ['1. 배분요구 종기일 & 선순위 임차인 배분요구(Y/N)', calc.chk1 ? 'Y' : 'N', `배분요구:${calc.seniorAppliedY} / 인수보증금:${calc.seniorDepositMan}만원`],
+    ['2. 압류재산 인도명령 불가 대응(소송 vs 협의)', calc.chk2 ? 'Y' : 'N', calc.evictMode === 'lawsuit' ? '명도소송(6~12개월, 1500만원)' : `조기협의(${calc.evictCostMan}만원)`],
+    ['3. 공용부분 체납 관리비 확인', calc.chk3 ? 'Y' : 'N', `예상 체납액:${calc.unpaidFeeMan}만원`],
+    ['4. 잔금납부기한(30일 일시불) & 경락대출 심사', calc.chk4 ? 'Y' : 'N', `3안 잔금(90%): ${fmtWonEok(scen.rec.bid - scen.rec.deposit)}`],
+  ];
+  window.XLSX.utils.book_append_sheet(wb, window.XLSX.utils.aoa_to_sheet(ws2Data), '권리분석_체크리스트');
+
+  const ws3Data = [
+    ['회차', '입찰방식', '입찰시작', '입찰마감', '개찰일시', '최저입찰가(원)'],
+    ...rounds.map((r) => [r.pbctNsq || '-', r.bidDivNm || '전자입찰', fmtOnbidDt(r.cltrBidBgngDt), fmtOnbidDt(r.cltrBidEndDt), fmtOnbidDt(r.cltrOpbdDt), Number(String(r.lowstBidPrcIndctCont || 0).replace(/[^\d]/g, '')) || 0]),
+  ];
+  window.XLSX.utils.book_append_sheet(wb, window.XLSX.utils.aoa_to_sheet(ws3Data), '회차별_입찰일정');
+
+  const ws4Data = [
+    ['매력도점수', '등급', '물건관리번호', '물건명', '평수', '감정가', '최저입찰가', '최저가율(%)'],
+    ...(list || []).map((x) => { const sc = scoreOnbidItem(x); return [sc.total, sc.grade, x.cltrMngNo, x.onbidCltrNm, calcOnbidPyeong(x), x.apslEvlAmt || 0, Number(String(x.lowstBidPrcIndctCont || 0).replace(/[^\d]/g, '')) || 0, calcOnbidRatio(x)]; }),
+  ];
+  window.XLSX.utils.book_append_sheet(wb, window.XLSX.utils.aoa_to_sheet(ws4Data), '물건목록_매력도');
+
+  window.XLSX.writeFile(wb, `onbid_strategy_${ob.cltrMngNo || 'report'}.xlsx`);
+  toast('📊 엑셀(.xlsx) 4시트 입찰전략 리포트 다운로드 완료!');
+}
+
 function renderOnbidDetailPreviewHtml(ob) {
-  if (!ob.dtlLoading && !ob.dtlData && !ob.dtlMsg) return '';
+  if (!ob.dtlLoading && !ob.dtlData && !ob.dtlMsg && !ob.dtlItem) return '';
   const d = ob.dtlData?.[0] || null;
-  const meta = ob.dtlItem || null;
+  const meta = ob.dtlItem || ob.items.find((x) => String(x.cltrMngNo) === String(ob.cltrMngNo)) || null;
   const rounds = Array.isArray(d?.cseqBidInfClgList) ? d.cseqBidInfClgList : [];
-  const apsl = Number(meta?.apslEvlAmt || 0);
-  const low = Number(String(meta?.lowstBidPrcIndctCont || rounds[0]?.lowstBidPrcIndctCont || 0).replace(/[^\d]/g, '')) || 0;
-  const ratio = apsl > 0 && low > 0 ? Math.round((low / apsl) * 100) : 0;
-  const deposit = low > 0 ? Math.round(low * 0.1) : 0;
+  const calc = getOnbidCalcState(ob, meta);
+  const scen = calcOnbidBidScenarios(meta || { apslEvlAmt: 0, lowstBidPrcIndctCont: rounds[0]?.lowstBidPrcIndctCont || 0 }, calc);
+  const score = meta ? scoreOnbidItem(meta) : { total: 70, grade: 'A', typeScore: 25, locScore: 20, priceScore: 20, riskPenalty: -5, tags: [] };
+  const chkDone = [calc.chk1, calc.chk2, calc.chk3, calc.chk4].filter(Boolean).length;
 
   return `
-    <div id="onbidDetailPreviewBox" style="background:linear-gradient(135deg,#0f172a 0%,#1e293b 100%);color:#f8fafc;border-radius:14px;padding:14px;border:1px solid #334155">
-      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;margin-bottom:10px">
+    <div id="onbidDetailPreviewBox" style="background:#0f172a;color:#f8fafc;border-radius:14px;padding:16px;border:1px solid #334155;font-family:'Malgun Gothic','맑은 고딕',sans-serif">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;margin-bottom:12px;padding-bottom:10px;border-bottom:1px solid #334155">
         <div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:4px">
-            <span class="badge" style="background:#3b82f6;color:#fff">물건관리번호 ${esc(ob.cltrMngNo)}</span>
-            <span class="badge" style="background:#475569;color:#e2e8f0">공매조건 #${esc(ob.pbctCdtnNo)}</span>
+            <span class="badge" style="background:#1e3a8a;color:#bfdbfe">물건관리번호 ${esc(ob.cltrMngNo)}</span>
+            <span class="badge" style="background:#334155;color:#e2e8f0">공매조건 #${esc(ob.pbctCdtnNo)}</span>
+            <span class="badge" style="background:${score.total >= 75 ? '#059669' : '#d97706'};color:#fff">🏆 투자매력도 ${score.total}/100 (${score.grade})</span>
             ${d?.pbancMngNo ? `<span class="badge" style="background:#0f766e;color:#ccfbf1">공고 ${esc(d.pbancMngNo)}</span>` : ''}
-            ${ratio > 0 ? `<span class="badge" style="background:${ratio <= 50 ? '#dc2626' : '#059669'};color:#fff">감정가 대비 ${ratio}% (${100 - ratio}%↓)</span>` : ''}
           </div>
-          <div style="font-size:15px;font-weight:800;line-height:1.35">${esc(d?.onbidCltrNm || meta?.onbidCltrNm || '온비드 물건 상세 입찰정보')}</div>
+          <div style="font-size:15.5px;font-weight:800;line-height:1.35">${esc(d?.onbidCltrNm || meta?.onbidCltrNm || '온비드 물건 상세 입찰전략')}</div>
           ${d?.onbidPbancNm ? `<div style="font-size:12px;color:#94a3b8;margin-top:2px">📢 ${esc(d.onbidPbancNm)}</div>` : ''}
         </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap">
-          <button type="button" id="btnObCopyIds" class="btn btn-sm btn-ghost" style="color:#e2e8f0;border-color:#475569">📋 관리번호 복사</button>
-          <a class="btn btn-sm btn-primary" href="https://www.onbid.co.kr/op/cta/cltrdtl/collateralRealEstateList.do" target="_blank" rel="noopener">🏛️ 온비드 입찰 ↗</a>
+          <button type="button" id="btnObExportHtml" class="btn btn-sm btn-emerald">📄 오프라인 HTML 리포트</button>
+          <button type="button" id="btnObExportXlsx" class="btn btn-sm btn-amber">📊 엑셀(.xlsx)</button>
+          <button type="button" id="btnObCopyIds" class="btn btn-sm btn-ghost" style="color:#e2e8f0;border-color:#475569">📋 번호복사</button>
+          <a class="btn btn-sm btn-primary" href="https://www.onbid.co.kr/op/cta/cltrdtl/collateralRealEstateList.do" target="_blank" rel="noopener">🏛️ 온비드 ↗</a>
           <button type="button" id="btnObCloseDtl" class="btn btn-sm btn-ghost" style="color:#e2e8f0;border-color:#475569">✕ 닫기</button>
         </div>
       </div>
 
-      ${ob.dtlLoading ? '<div style="padding:18px;text-align:center;color:#94a3b8">⚡ 캠코 OnbidCltrBidDtlSrvc2 실시간 상세 입찰정보·회차 타임라인 불러오는 중…</div>' : ''}
-      ${!ob.dtlLoading && ob.dtlMsg && !d ? `<div style="padding:10px 12px;border-radius:10px;background:#451a03;color:#fde68a;font-size:12px;font-weight:700">${esc(ob.dtlMsg)}</div>` : ''}
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(310px,1fr));gap:14px;align-items:start">
+        <!-- LEFT COLUMN: Final Recommended Bid + 5 Scenarios Table + Chart.js Stacked Bar + Round Timeline -->
+        <div style="grid-column:${window.innerWidth > 980 ? 'span 2' : 'span 1'};display:flex;flex-direction:column;gap:12px;min-width:0">
+          <!-- Final Recommended Bid & 3-Line Briefing Card -->
+          <div style="background:linear-gradient(135deg,#1e293b 0%,#172554 100%);border:1px solid #3b82f6;border-radius:12px;padding:13px">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px">
+              <div>
+                <div style="font-size:11.5px;color:#93c5fd;font-weight:700">★ 최종 추천 입찰가 (3안 · 균형형 적정 낙찰가 · 라운드 피겨 회피)</div>
+                <div style="font-size:22px;font-weight:900;color:#38bdf8;letter-spacing:-0.3px">${fmtWonEok(scen.rec.bid)}</div>
+              </div>
+              <div style="display:flex;gap:10px;flex-wrap:wrap">
+                <div style="background:rgba(15,23,42,0.7);padding:7px 11px;border-radius:9px;text-align:center">
+                  <div style="font-size:10.5px;color:#94a3b8">필요 입찰보증금 (10%)</div>
+                  <div style="font-size:14px;font-weight:800;color:#fde68a">${fmtWonEok(scen.rec.deposit)}</div>
+                </div>
+                <div style="background:rgba(15,23,42,0.7);padding:7px 11px;border-radius:9px;text-align:center">
+                  <div style="font-size:10.5px;color:#94a3b8">예상 순수익 (안전마진)</div>
+                  <div style="font-size:14px;font-weight:800;color:${scen.rec.netProfit >= 0 ? '#34d399' : '#f87171'}">${scen.rec.netProfit >= 0 ? '+' : ''}${fmtWonEok(scen.rec.netProfit)} (${scen.rec.roi}%)</div>
+                </div>
+              </div>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:4px;font-size:12px;color:#e2e8f0;background:rgba(15,23,42,0.55);padding:9px 11px;border-radius:8px;line-height:1.5">
+              ${scen.reasons.map((r) => `<div>${esc(r)}</div>`).join('')}
+            </div>
+          </div>
 
-      ${d ? `
-        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin-bottom:10px">
-          <div style="background:rgba(255,255,255,0.06);padding:9px 10px;border-radius:10px">
-            <div style="font-size:11px;color:#94a3b8">감정가 / 최저입찰가</div>
-            <div style="font-size:13px;font-weight:800;color:#38bdf8">${fmtWonEok(apsl)} → ${fmtWonEok(low)}</div>
-            <div style="font-size:11px;color:#cbd5e1">예상 보증금(10%): ${fmtWonEok(deposit)}</div>
+          <!-- Interactive Financial Assumptions Bar -->
+          <div style="background:#1e293b;border:1px solid #334155;border-radius:10px;padding:10px;display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;font-size:11.5px">
+            <label style="display:flex;flex-direction:column;gap:3px;color:#94a3b8">예상 급매시세 (만원)
+              <input id="obCalcMarket" type="number" class="inp" style="background:#0f172a;color:#f8fafc;border-color:#475569;padding:5px 7px;text-align:right;font-weight:700" value="${calc.estMarketMan}" />
+            </label>
+            <label style="display:flex;flex-direction:column;gap:3px;color:#94a3b8">선순위 인수보증금 (만원)
+              <input id="obCalcSenior" type="number" class="inp" style="background:#0f172a;color:#fde68a;border-color:#475569;padding:5px 7px;text-align:right;font-weight:700" value="${calc.seniorDepositMan}" />
+            </label>
+            <label style="display:flex;flex-direction:column;gap:3px;color:#94a3b8">취득세율 (%)
+              <input id="obCalcTax" type="number" step="0.1" class="inp" style="background:#0f172a;color:#f8fafc;border-color:#475569;padding:5px 7px;text-align:right;font-weight:700" value="${calc.taxRatePct}" />
+            </label>
+            <label style="display:flex;flex-direction:column;gap:3px;color:#94a3b8">수리·중개비 (만원)
+              <input id="obCalcRepair" type="number" class="inp" style="background:#0f172a;color:#f8fafc;border-color:#475569;padding:5px 7px;text-align:right;font-weight:700" value="${calc.repairCostMan}" />
+            </label>
           </div>
-          <div style="background:rgba(255,255,255,0.06);padding:9px 10px;border-radius:10px">
-            <div style="font-size:11px;color:#94a3b8">보증금 · 대금납부 조건</div>
-            <div style="font-size:13px;font-weight:800">${esc(d.pbctTdpsCont || '입찰가 10%')}</div>
-            <div style="font-size:11px;color:#cbd5e1">${esc(d.pcmtPayMtdCont || '-')} · 기한 ${esc(d.pcmtPayTermCont || '-')}</div>
-          </div>
-          <div style="background:rgba(255,255,255,0.06);padding:9px 10px;border-radius:10px">
-            <div style="font-size:11px;color:#94a3b8">입찰자격 · 제한조건</div>
-            <div style="font-size:12px;font-weight:700;color:#a7f3d0">${esc(d.qlfcLmtCdtnCont || '제한 없음')}</div>
-            <div style="font-size:11px;color:#cbd5e1">${esc(d.bidVldCrtrCont || '1인 이상 유효입찰')}</div>
-          </div>
-          <div style="background:rgba(255,255,255,0.06);padding:9px 10px;border-radius:10px">
-            <div style="font-size:11px;color:#94a3b8">공동·대리·차순위 · 명도</div>
-            <div style="font-size:12px;font-weight:700">공동 ${d.collbBidPsblYn === 'Y' ? '가능' : '불가'} · 대리 ${d.subtBidPsblYn === 'Y' ? '가능' : '불가'}</div>
-            <div style="font-size:11px;color:#fde68a">차순위 ${d.nrnkAplyPsblYn === 'Y' ? '가능' : '불가'} · 명도 ${esc(meta?.evcRsbyTrgtCont || '매수자')}</div>
-          </div>
-        </div>
 
-        ${rounds.length ? `
-          <div style="background:rgba(15,23,42,0.65);border:1px solid #334155;border-radius:10px;padding:10px">
-            <div style="font-size:12px;font-weight:800;color:#38bdf8;margin-bottom:6px">📅 회차별 입찰·개찰·최저입찰가 타임라인 (${rounds.length}개 회차)</div>
-            <div style="overflow-x:auto">
-              <table style="width:100%;border-collapse:collapse;font-size:12px;min-width:520px">
-                <thead>
-                  <tr style="border-bottom:1px solid #334155;color:#94a3b8;text-align:left">
-                    <th style="padding:5px">회차</th><th style="padding:5px">입찰방식</th><th style="padding:5px">입찰기간</th><th style="padding:5px">개찰일시</th><th style="padding:5px;text-align:right">최저입찰가</th><th style="padding:5px">감정가비율</th>
+          <!-- 5 Bid Scenarios Comparison Table (Centered numbers, right-aligned units) -->
+          <div style="background:#1e293b;border:1px solid #334155;border-radius:10px;padding:10px;overflow-x:auto">
+            <div style="font-size:12.5px;font-weight:800;color:#e2e8f0;margin-bottom:7px">📋 물건별 5가지 입찰 금액 시나리오 비교표</div>
+            <table style="width:100%;border-collapse:collapse;font-size:12px;min-width:610px">
+              <thead>
+                <tr style="border-bottom:1px solid #475569;color:#94a3b8">
+                  <th style="padding:6px;text-align:left">전략 시나리오</th>
+                  <th style="padding:6px;text-align:right">입찰가</th>
+                  <th style="padding:6px;text-align:right">보증금(10%)</th>
+                  <th style="padding:6px;text-align:right">총 매입원가</th>
+                  <th style="padding:6px;text-align:right">예상 순수익</th>
+                  <th style="padding:6px;text-align:center">ROI</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${scen.rows.map((r) => `
+                  <tr style="border-bottom:1px solid rgba(71,85,105,0.45);background:${r.isRec ? 'rgba(56,189,248,0.14)' : 'transparent'}">
+                    <td style="padding:7px 6px">
+                      <div style="font-weight:800;color:${r.isRec ? '#38bdf8' : '#f8fafc'}">${esc(r.name)} <span style="font-size:10px;padding:1px 5px;border-radius:4px;background:${r.isRec ? '#0284c7' : '#334155'};color:#fff;margin-left:3px">${esc(r.badge)}</span></div>
+                      <div style="font-size:10.5px;color:#94a3b8">${esc(r.desc)}</div>
+                    </td>
+                    <td style="padding:7px 6px;text-align:right;font-weight:800;white-space:nowrap;color:${r.isRec ? '#38bdf8' : '#f8fafc'}">${fmtWonEok(r.bid)}</td>
+                    <td style="padding:7px 6px;text-align:right;white-space:nowrap;color:#fde68a">${fmtWonEok(r.deposit)}</td>
+                    <td style="padding:7px 6px;text-align:right;white-space:nowrap;color:#cbd5e1">${fmtWonEok(r.totalCost)}</td>
+                    <td style="padding:7px 6px;text-align:right;font-weight:800;white-space:nowrap;color:${r.netProfit >= 0 ? '#34d399' : '#f87171'}">${r.netProfit >= 0 ? '+' : ''}${fmtWonEok(r.netProfit)}</td>
+                    <td style="padding:7px 6px;text-align:center;font-weight:800;color:${r.roi >= 10 ? '#34d399' : (r.roi >= 0 ? '#fde68a' : '#f87171')}">${r.roi}%</td>
                   </tr>
-                </thead>
+                `).join('')}
+              </tbody>
+            </table>
+          </div>
+
+          <!-- Chart.js 5-Scenario Stacked Bar Chart vs Expected Market Price -->
+          <div style="background:#1e293b;border:1px solid #334155;border-radius:10px;padding:11px">
+            <div style="font-size:12.5px;font-weight:800;color:#e2e8f0;margin-bottom:6px">📊 5가지 입찰 시나리오 총 원가(입찰가+인수보증금+부대비용) vs 예상 시세</div>
+            <div style="height:220px;position:relative"><canvas id="onbidScenarioChartCanvas"></canvas></div>
+          </div>
+
+          <!-- Live API Round Timeline -->
+          ${ob.dtlLoading ? '<div style="padding:14px;text-align:center;color:#94a3b8">⚡ 캠코 OnbidCltrBidDtlSrvc2 회차별 입찰 타임라인 불러오는 중…</div>' : ''}
+          ${!ob.dtlLoading && ob.dtlMsg && !d ? `<div style="padding:9px 12px;border-radius:8px;background:#451a03;color:#fde68a;font-size:12px">${esc(ob.dtlMsg)}</div>` : ''}
+          ${rounds.length ? `
+            <div style="background:#1e293b;border:1px solid #334155;border-radius:10px;padding:10px;overflow-x:auto">
+              <div style="font-size:12px;font-weight:800;color:#38bdf8;margin-bottom:6px">📅 실시간 회차별 입찰·개찰·최저입찰가 타임라인 (${rounds.length}개 회차 · 보증금 ${esc(d?.pbctTdpsCont || '10%')} · 납부 ${esc(d?.pcmtPayTermCont || '30일')})</div>
+              <table style="width:100%;border-collapse:collapse;font-size:11.5px;min-width:500px">
+                <thead><tr style="border-bottom:1px solid #334155;color:#94a3b8"><th style="padding:5px;text-align:center">회차</th><th style="padding:5px;text-align:center">입찰기간</th><th style="padding:5px;text-align:center">개찰일시</th><th style="padding:5px;text-align:right">최저입찰가</th><th style="padding:5px;text-align:center">감정가비율</th></tr></thead>
                 <tbody>
                   ${rounds.map((r) => {
                     const rLow = Number(String(r.lowstBidPrcIndctCont || 0).replace(/[^\d]/g, '')) || 0;
-                    const rPct = apsl > 0 && rLow > 0 ? Math.round((rLow / apsl) * 100) : 0;
-                    return `
-                      <tr style="border-bottom:1px solid rgba(51,65,85,0.5)">
-                        <td style="padding:6px 5px;font-weight:800">${esc(r.pbctNsq || r.bidMngNo || '-')}차</td>
-                        <td style="padding:6px 5px">${esc(r.bidDivNm || '전자입찰')}</td>
-                        <td style="padding:6px 5px">${fmtOnbidDt(r.cltrBidBgngDt)} ~ ${fmtOnbidDt(r.cltrBidEndDt)}</td>
-                        <td style="padding:6px 5px">${fmtOnbidDt(r.cltrOpbdDt)}</td>
-                        <td style="padding:6px 5px;text-align:right;font-weight:800;color:#34d399">${fmtWonEok(rLow)}</td>
-                        <td style="padding:6px 5px">${rPct ? `${rPct}%` : '-'}</td>
-                      </tr>
-                    `;
+                    const rPct = scen.apsl > 0 && rLow > 0 ? Math.round((rLow / scen.apsl) * 100) : 0;
+                    return `<tr style="border-bottom:1px solid rgba(51,65,85,0.45)"><td style="padding:5px;text-align:center;font-weight:800">${esc(r.pbctNsq || '-')}차</td><td style="padding:5px;text-align:center">${fmtOnbidDt(r.cltrBidBgngDt)} ~ ${fmtOnbidDt(r.cltrBidEndDt)}</td><td style="padding:5px;text-align:center">${fmtOnbidDt(r.cltrOpbdDt)}</td><td style="padding:5px;text-align:right;font-weight:800;color:#34d399">${fmtWonEok(rLow)}</td><td style="padding:5px;text-align:center">${rPct ? `${rPct}%` : '-'}</td></tr>`;
                   }).join('')}
                 </tbody>
               </table>
             </div>
+          ` : ''}
+        </div>
+
+        <!-- RIGHT COLUMN: Fixed Essential Verification Guide & 4-Step Checklist + YouTube Links -->
+        <div style="background:#1e293b;border:1px solid #475569;border-radius:12px;padding:13px;position:${window.innerWidth > 980 ? 'sticky' : 'static'};top:12px;display:flex;flex-direction:column;gap:10px">
+          <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #334155;padding-bottom:8px">
+            <strong style="font-size:13.5px;color:#f8fafc">🛡️ 입찰 전 필수 권리분석 체크리스트</strong>
+            <span class="badge" style="background:${chkDone === 4 ? '#059669' : '#334155'};color:#fff">${chkDone} / 4 완료</span>
           </div>
-        ` : ''}
-      ` : ''}
+
+          <!-- 1) 배분요구 종기일 & 선순위 임차인 -->
+          <div style="background:#0f172a;border:1px solid #334155;border-radius:9px;padding:9px;font-size:11.5px">
+            <label style="display:flex;align-items:flex-start;gap:7px;cursor:pointer;font-weight:800;color:#f8fafc">
+              <input id="obChk1" type="checkbox" ${calc.chk1 ? 'checked' : ''} style="margin-top:2px" />
+              <span>1) 배분요구 종기일 & 선순위 임차인 배분요구 여부</span>
+            </label>
+            <div style="margin-top:6px;display:flex;gap:5px;align-items:center;flex-wrap:wrap">
+              <button type="button" class="btn btn-sm ${calc.seniorAppliedY === 'Y' ? 'btn-emerald' : 'btn-ghost'}" data-ob-senior-y="Y" style="padding:2px 7px;font-size:11px">Y (배분신청·인수0)</button>
+              <button type="button" class="btn btn-sm ${calc.seniorAppliedY === 'N' ? 'btn-amber' : 'btn-ghost'}" data-ob-senior-y="N" style="padding:2px 7px;font-size:11px">N (미배분·인수반영)</button>
+            </div>
+            <div style="margin-top:5px;color:#94a3b8;font-size:11px">현재 반영 매수인 인수액: <b style="color:#fde68a">${fmtWonEok(scen.senior)}</b></div>
+          </div>
+
+          <!-- 2) 압류재산 인도명령 불가 대응 -->
+          <div style="background:#0f172a;border:1px solid #334155;border-radius:9px;padding:9px;font-size:11.5px">
+            <label style="display:flex;align-items:flex-start;gap:7px;cursor:pointer;font-weight:800;color:#f8fafc">
+              <input id="obChk2" type="checkbox" ${calc.chk2 ? 'checked' : ''} style="margin-top:2px" />
+              <span>2) 압류재산 '인도명령 불가' 명도 시뮬레이션</span>
+            </label>
+            <div style="margin-top:6px;display:flex;gap:5px;flex-wrap:wrap">
+              <button type="button" class="btn btn-sm ${calc.evictMode === 'nego' ? 'btn-primary' : 'btn-ghost'}" data-ob-evict="nego" style="padding:2px 7px;font-size:11px">조기 협의 이사비(300~500만)</button>
+              <button type="button" class="btn btn-sm ${calc.evictMode === 'lawsuit' ? 'btn-amber' : 'btn-ghost'}" data-ob-evict="lawsuit" style="padding:2px 7px;font-size:11px">명도소송(6~12개월·1500만)</button>
+            </div>
+            <div style="margin-top:5px;color:#94a3b8;font-size:11px">반영 명도비용: <b style="color:#38bdf8">${fmtWonEok(scen.evict)}</b> (명도책임: ${esc(meta?.evcRsbyTrgtCont || '매수자')})</div>
+          </div>
+
+          <!-- 3) 공용부분 체납 관리비 -->
+          <div style="background:#0f172a;border:1px solid #334155;border-radius:9px;padding:9px;font-size:11.5px">
+            <label style="display:flex;align-items:flex-start;gap:7px;cursor:pointer;font-weight:800;color:#f8fafc">
+              <input id="obChk3" type="checkbox" ${calc.chk3 ? 'checked' : ''} style="margin-top:2px" />
+              <span>3) 공용부분 체납 관리비 관리사무소 확인</span>
+            </label>
+            <div style="margin-top:6px;display:flex;align-items:center;gap:6px">
+              <span style="color:#94a3b8;font-size:11px">예상 체납액(만원):</span>
+              <input id="obCalcUnpaid" type="number" class="inp" style="width:90px;background:#1e293b;color:#f8fafc;border-color:#475569;padding:3px 6px;text-align:right;font-weight:700" value="${calc.unpaidFeeMan}" />
+            </div>
+          </div>
+
+          <!-- 4) 잔금 납부 기한(30일 일시불) & 경락잔금대출 -->
+          <div style="background:#0f172a;border:1px solid #334155;border-radius:9px;padding:9px;font-size:11.5px">
+            <label style="display:flex;align-items:flex-start;gap:7px;cursor:pointer;font-weight:800;color:#f8fafc">
+              <input id="obChk4" type="checkbox" ${calc.chk4 ? 'checked' : ''} style="margin-top:2px" />
+              <span>4) 잔금 납부 기한(30일 일시불) & 경락잔금대출 가한도</span>
+            </label>
+            <div style="margin-top:5px;color:#94a3b8;font-size:11px">
+              3안 낙찰 시 잔금(90%): <b style="color:#34d399">${fmtWonEok(scen.rec.bid - scen.rec.deposit)}</b> · 납부기한 ${esc(d?.pcmtPayTermCont || '30일')}
+            </div>
+          </div>
+
+          <!-- 실전 참고 유튜브 바로가기 -->
+          <div style="background:linear-gradient(135deg,#1e1b4b,#0f172a);border:1px solid #4338ca;border-radius:10px;padding:10px">
+            <div style="font-size:12px;font-weight:800;color:#c7d2fe;margin-bottom:6px">📺 실전 공매 검증 유튜브 참고 가이드</div>
+            <div style="display:flex;flex-direction:column;gap:6px">
+              <a href="https://www.youtube.com/channel/UCkzxJZSiJThYL34ajiCyVJQ" target="_blank" rel="noopener" style="display:block;padding:7px 9px;border-radius:8px;background:rgba(239,68,68,0.16);border:1px solid rgba(239,68,68,0.4);color:#fecaca;text-decoration:none;font-size:11.5px;font-weight:700">▶ 온비드 공식 채널 (공매 알기 · 공매톡톡) ↗</a>
+              <a href="https://www.youtube.com/watch?v=KCz_gCP2Pfo" target="_blank" rel="noopener" style="display:block;padding:7px 9px;border-radius:8px;background:rgba(59,130,246,0.16);border:1px solid rgba(59,130,246,0.4);color:#bfdbfe;text-decoration:none;font-size:11.5px;font-weight:700">▶ 압류재산 권리분석 실전 가이드 영상 ↗</a>
+            </div>
+          </div>
+        </div>
+      </div>
     </div>
   `;
 }
@@ -10286,7 +10728,8 @@ function renderOnbidTab() {
     return true;
   });
 
-  if (ob.sort === 'ratio') list = [...list].sort((a, b) => (calcOnbidRatio(a) || 999) - (calcOnbidRatio(b) || 999));
+  if (ob.sort === 'score') list = [...list].sort((a, b) => scoreOnbidItem(b).total - scoreOnbidItem(a).total);
+  else if (ob.sort === 'ratio') list = [...list].sort((a, b) => (calcOnbidRatio(a) || 999) - (calcOnbidRatio(b) || 999));
   else if (ob.sort === 'low') list = [...list].sort((a, b) => (Number(String(a.lowstBidPrcIndctCont || 0).replace(/[^\d]/g, '')) || 1e15) - (Number(String(b.lowstBidPrcIndctCont || 0).replace(/[^\d]/g, '')) || 1e15));
   else if (ob.sort === 'apsl') list = [...list].sort((a, b) => (Number(b.apslEvlAmt || 0)) - (Number(a.apslEvlAmt || 0)));
   else if (ob.sort === 'py') list = [...list].sort((a, b) => calcOnbidPyeong(b) - calcOnbidPyeong(a));
@@ -10364,6 +10807,36 @@ function renderOnbidTab() {
           </div>
         </div>
 
+        ${(() => {
+          const ranked = [...list].map((x) => ({ x, sc: scoreOnbidItem(x) })).sort((a, b) => (a.sc.isExcluded - b.sc.isExcluded) || (b.sc.total - a.sc.total));
+          const top = ranked[0];
+          if (!top || ob.loading) return '';
+          const { x, sc } = top;
+          const py = calcOnbidPyeong(x);
+          const ratio = calcOnbidRatio(x);
+          return `
+            <div id="onbidTopPickBanner" style="background:linear-gradient(135deg,#0f172a 0%,#1e3a8a 100%);color:#f8fafc;border:1px solid #3b82f6;border-radius:14px;padding:13px 15px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;font-family:'Malgun Gothic','맑은 고딕',sans-serif">
+              <div style="min-width:240px;flex:1">
+                <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:4px">
+                  <span class="badge" style="background:#f59e0b;color:#0f172a;font-weight:900">🏆 AI 최우선 추천 물건 #1</span>
+                  <span class="badge" style="background:#059669;color:#fff;font-weight:800">투자매력도 ${sc.total}/100점 (${sc.grade}등급)</span>
+                  <span class="badge" style="background:rgba(255,255,255,0.14);color:#e2e8f0">${esc(x.cltrMngNo)}</span>
+                  ${sc.tags.slice(0, 3).map((t) => `<span style="font-size:11px;color:#bfdbfe">${esc(t)}</span>`).join(' · ')}
+                </div>
+                <div style="font-size:15px;font-weight:800;line-height:1.35">${esc(x.onbidCltrNm || '-')}</div>
+                <div style="font-size:12px;color:#cbd5e1;margin-top:4px;display:flex;gap:10px;flex-wrap:wrap">
+                  <span>감정가 <b>${fmtWonEok(x.apslEvlAmt)}</b> → 최저 <b style="color:#38bdf8">${fmtWonEok(x.lowstBidPrcIndctCont)} (${ratio}%)</b></span>
+                  ${py ? `<span>면적 <b>${py}평</b></span>` : ''}
+                  <span style="color:#93c5fd">세부: 유형 ${sc.typeScore}/35 · 입지 ${sc.locScore}/25 · 가격 ${sc.priceScore}/25 · 리스크 ${sc.riskPenalty}</span>
+                </div>
+              </div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap">
+                <button type="button" class="btn btn-sm btn-amber" data-ob-dtl-cltr="${esc(x.cltrMngNo)}" data-ob-dtl-pbct="${esc(x.pbctCdtnNo)}" style="font-weight:800">⚡ 5안 입찰전략 & 체크리스트 열기</button>
+              </div>
+            </div>
+          `;
+        })()}
+
         ${renderOnbidDetailPreviewHtml(ob)}
 
         <div style="background:var(--surface2);border:1px solid var(--border);border-radius:12px;padding:12px;display:flex;flex-direction:column;gap:8px">
@@ -10436,6 +10909,7 @@ function renderOnbidTab() {
               <option value="30" ${ob.maxPriceEok === 30 ? 'selected' : ''}>30억 이하</option>
             </select>
             <select id="obSortSel" class="inp" style="min-width:125px;flex:0 1 135px">
+              <option value="score" ${ob.sort === 'score' ? 'selected' : ''}>🏆 투자매력도 높은순</option>
               <option value="ratio" ${ob.sort === 'ratio' ? 'selected' : ''}>최저가율 낮은순</option>
               <option value="low" ${ob.sort === 'low' ? 'selected' : ''}>최저입찰가 낮은순</option>
               <option value="apsl" ${ob.sort === 'apsl' ? 'selected' : ''}>감정가 높은순</option>
@@ -10494,6 +10968,7 @@ function renderOnbidTab() {
                               </div>
                               <div style="min-width:0;flex:1">
                                 <div style="display:flex;gap:4px;flex-wrap:wrap;margin-bottom:4px">
+                                  <span class="badge" style="background:#0f172a;color:#38bdf8">🏆${scoreOnbidItem(x).total}점</span>
                                   <span class="badge" style="background:#eff6ff;color:#1d4ed8">${esc(x.cltrMngNo || '-')}</span>
                                   <span class="badge" style="background:${x.dspsMthodNm === '매각' ? '#fef2f2' : '#ecfdf5'};color:${x.dspsMthodNm === '매각' ? '#b91c1c' : '#047857'}">${esc(x.dspsMthodNm || '공매')}</span>
                                   ${py ? `<span class="badge" style="background:#f5f3ff;color:#6d28d9">${py}평</span>` : ''}
@@ -10700,6 +11175,37 @@ function renderOnbidTab() {
 
   if (showMap && !ob.loading) {
     mountOnbidMap(list);
+  }
+
+  // v70 Strategic Decision Studio event bindings & Chart.js mount
+  const activeMeta = ob.dtlItem || ob.items.find((x) => String(x.cltrMngNo) === String(ob.cltrMngNo)) || null;
+  if ($('onbidDetailPreviewBox') && activeMeta) {
+    const calc = getOnbidCalcState(ob, activeMeta);
+    const d0 = ob.dtlData?.[0] || null;
+    const rounds0 = Array.isArray(d0?.cseqBidInfClgList) ? d0.cseqBidInfClgList : [];
+    const scen = calcOnbidBidScenarios(activeMeta, calc);
+    const score = scoreOnbidItem(activeMeta);
+    mountOnbidScenarioChart(scen);
+
+    const bindNum = (id, field) => {
+      $(id)?.addEventListener('change', (e) => { calc[field] = Number(e.target.value) || 0; renderOnbidTab(); });
+    };
+    bindNum('obCalcMarket', 'estMarketMan');
+    bindNum('obCalcSenior', 'seniorDepositMan');
+    bindNum('obCalcTax', 'taxRatePct');
+    bindNum('obCalcRepair', 'repairCostMan');
+    bindNum('obCalcUnpaid', 'unpaidFeeMan');
+    ['obChk1', 'obChk2', 'obChk3', 'obChk4'].forEach((id, idx) => {
+      $(id)?.addEventListener('change', (e) => { calc[`chk${idx + 1}`] = Boolean(e.target.checked); renderOnbidTab(); });
+    });
+    host.querySelectorAll('[data-ob-senior-y]').forEach((b) => {
+      b.addEventListener('click', () => { calc.seniorAppliedY = b.dataset.obSeniorY; renderOnbidTab(); });
+    });
+    host.querySelectorAll('[data-ob-evict]').forEach((b) => {
+      b.addEventListener('click', () => { calc.evictMode = b.dataset.obEvict; renderOnbidTab(); });
+    });
+    $('btnObExportHtml')?.addEventListener('click', () => downloadOnbidHtmlReport(ob, activeMeta, scen, calc, score, rounds0));
+    $('btnObExportXlsx')?.addEventListener('click', () => downloadOnbidXlsxReport(ob, activeMeta, scen, calc, score, rounds0, list));
   }
 }
 

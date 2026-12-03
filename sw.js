@@ -1,4 +1,4 @@
-const CACHE = 'nexusone-pro-v70';
+const CACHE = 'nexusone-pro-v71';
 const SHELL = ['./', './index.html', './manual.html', './styles.css?v=47', './app.js?v=63', './manifest.json', './vendor/leaflet.css', './vendor/leaflet.min.js'];
 
 self.addEventListener('install', (e) => {

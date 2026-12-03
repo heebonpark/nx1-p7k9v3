@@ -3854,6 +3854,9 @@ const S = {
     top5Scope: 'all',
     snapItems: [],
     bgSyncing: false,
+    mapCadastral: false,
+    markerByKey: {},
+    focusKey: '',
   },
   bidHideCancelled: true, bidMyKwOnly: false, bidMyBizOnly: false,
   bidFilterOpen: window.innerWidth > 820,
@@ -10020,8 +10023,16 @@ function mountOnbidMap(list) {
     ob.leafletMap = safeDestroyLeafletMap(ob.leafletMap);
     ob.leafletLayer = null;
   }
-  const map = L.map(el, { zoomControl: true, attributionControl: false }).setView([37.5172, 127.0473], 12);
+  ob.markerByKey = {};
+  const map = L.map(el, {
+    zoomControl: true,
+    attributionControl: false,
+    zoomAnimation: false,
+    fadeAnimation: false,
+    markerZoomAnimation: false,
+  }).setView([37.5172, 127.0473], 12);
   ob.leafletMap = map;
+
   const tileUrl = ob.mapBase === 'vsat'
     ? 'https://xdworld.vworld.kr/2d/Satellite/service/{z}/{x}/{y}.jpeg'
     : 'https://xdworld.vworld.kr/2d/Base/service/{z}/{x}/{y}.png';
@@ -10029,6 +10040,19 @@ function mountOnbidMap(list) {
   if (ob.mapBase === 'vsat') {
     L.tileLayer('https://xdworld.vworld.kr/2d/Hybrid/service/{z}/{x}/{y}.png', { maxZoom: 19, crossOrigin: true }).addTo(map);
   }
+  if (ob.mapCadastral) {
+    const vwKey = typeof getApiKeys === 'function' ? getApiKeys().vworldKey : '';
+    if (vwKey) {
+      L.tileLayer.wms(`https://api.vworld.kr/req/wms?key=${encodeURIComponent(vwKey)}&domain=${encodeURIComponent(location.origin)}`, {
+        layers: 'lp_pa_cbnd_bubun,lp_pa_cbnd_bonbun',
+        styles: 'lp_pa_cbnd_bubun_line,lp_pa_cbnd_bonbun_line',
+        format: 'image/png',
+        transparent: true,
+        opacity: 0.75,
+      }).addTo(map);
+    }
+  }
+
   const layer = L.layerGroup().addTo(map);
   ob.leafletLayer = layer;
 
@@ -10039,8 +10063,9 @@ function mountOnbidMap(list) {
     coords.push([pos.lat, pos.lng]);
     const ratio = calcOnbidRatio(x);
     const low = Number(String(x.lowstBidPrcIndctCont || 0).replace(/[^\d]/g, '')) || 0;
+    const sc = scoreOnbidItem(x);
     const bg = ratio > 0 && ratio <= 30 ? '#dc2626' : (ratio > 0 && ratio <= 50 ? '#ea580c' : (ratio > 0 && ratio <= 70 ? '#059669' : '#2563eb'));
-    const isSel = ob.selectedKey === key;
+    const isSel = ob.selectedKey === key || ob.focusKey === key;
     const py = calcOnbidPyeong(x);
     const icon = L.divIcon({
       className: 'nx-onbid-pin',
@@ -10050,11 +10075,11 @@ function mountOnbidMap(list) {
     });
     const m = L.marker([pos.lat, pos.lng], { icon }).addTo(layer);
     m.bindPopup(`
-      <div style="min-width:215px;font-family:inherit;line-height:1.4">
+      <div style="min-width:220px;font-family:'Malgun Gothic','맑은 고딕',sans-serif;line-height:1.4">
         <div style="display:flex;gap:8px;align-items:center;margin-bottom:6px">
           ${x.thnlImgUrlAdr ? `<img src="${esc(x.thnlImgUrlAdr)}" style="width:48px;height:48px;border-radius:8px;object-fit:cover;flex-shrink:0" onerror="this.style.display='none'" />` : ''}
           <div>
-            <div style="font-size:10.5px;font-weight:800;color:#2563eb">${esc(x.cltrMngNo)} · ${esc(x.dspsMthodNm || '공매')}</div>
+            <div style="font-size:10.5px;font-weight:800;color:#2563eb">🏆${sc.total}점 · ${esc(x.cltrMngNo)}</div>
             <div style="font-size:12px;font-weight:800;color:#0f172a">${esc((x.onbidCltrNm || '').slice(0, 42))}</div>
           </div>
         </div>
@@ -10062,24 +10087,56 @@ function mountOnbidMap(list) {
           감정가 <b>${fmtWonEok(x.apslEvlAmt)}</b> → <b style="color:#059669">${fmtWonEok(low)}</b> ${ratio ? `<b style="color:#dc2626">(${ratio}%)</b>` : ''}<br/>
           ${py ? `면적 <b>${py}평</b> · ` : ''}마감 ${fmtOnbidDt(x.cltrBidEndDt)}
         </div>
-        <button type="button" onclick="window._nxOpenOnbidDtl('${esc(x.cltrMngNo)}','${esc(x.pbctCdtnNo)}')" style="width:100%;padding:6px 8px;border:none;border-radius:8px;background:#2563eb;color:#fff;font-size:11.5px;font-weight:800;cursor:pointer">⚡ 상세입찰·회차 미리보기</button>
+        <button type="button" onclick="window._nxOpenOnbidDtl('${esc(x.cltrMngNo)}','${esc(x.pbctCdtnNo)}')" style="width:100%;padding:6px 8px;border:none;border-radius:8px;background:#1e3a8a;color:#fff;font-size:11.5px;font-weight:800;cursor:pointer">⚡ 5안 입찰전략 & 체크리스트</button>
       </div>
     `);
+    ob.markerByKey[key] = { marker: m, lat: pos.lat, lng: pos.lng };
   });
 
   window._nxOpenOnbidDtl = (cNo, pNo) => fetchOnbidBidDetail(cNo, pNo);
 
-  if (coords.length > 1) {
-    try { map.fitBounds(coords, { padding: [30, 30], maxZoom: 14 }); } catch {}
-  } else if (coords.length === 1) {
-    map.setView(coords[0], 14);
+  const fitAll = () => {
+    if (coords.length > 1) {
+      try { map.fitBounds(coords, { padding: [30, 30], maxZoom: 14, animate: false }); } catch {}
+    } else if (coords.length === 1) {
+      map.setView(coords[0], 14, { animate: false });
+    }
+  };
+
+  if (ob.focusKey && ob.markerByKey[ob.focusKey]) {
+    const t = ob.markerByKey[ob.focusKey];
+    map.setView([t.lat, t.lng], 15, { animate: false });
+    try { t.marker.openPopup(); } catch {}
+    ob.focusKey = '';
+  } else {
+    fitAll();
   }
+
+  $('btnObMapFit')?.addEventListener('click', () => fitAll());
+  $('btnObMapGps')?.addEventListener('click', () => {
+    if (!navigator.geolocation) { toast('이 브라우저는 GPS 위치 기능을 지원하지 않습니다.'); return; }
+    toast('📍 현재 내 위치 확인 중…');
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const { latitude, longitude } = pos.coords;
+        if (ob.leafletMap === map) {
+          map.setView([latitude, longitude], 14, { animate: false });
+          L.circleMarker([latitude, longitude], { radius: 8, color: '#fff', weight: 2, fillColor: '#2563eb', fillOpacity: 0.95 })
+            .addTo(layer).bindPopup('📍 현재 내 위치').openPopup();
+          toast('📍 내 위치로 지도를 이동했습니다!');
+        }
+      },
+      () => toast('⚠️ 위치 권한을 허용해 주세요.'),
+      { enableHighAccuracy: true, timeout: 8000 }
+    );
+  });
+
   setTimeout(() => { try { if (ob.leafletMap === map && el.isConnected && map._loaded) map.invalidateSize(false); } catch {} }, 120);
 
-  // Background VWorld exact geocoding for top 10 items without blocking render
+  // Background VWorld exact geocoding for top 10 items
   const vwKey = typeof getApiKeys === 'function' ? getApiKeys().vworldKey : '';
   if (vwKey && typeof vworldJsonp === 'function') {
-    list.slice(0, 10).forEach(async (x, idx) => {
+    list.slice(0, 10).forEach(async (x) => {
       const key = `${x.cltrMngNo}|${x.pbctCdtnNo}`;
       if (ob.geoCache[key]) return;
       const cleanAddr = String(x.onbidCltrNm || '').replace(/외\s*\d+필지.*$/g, '').replace(/제\d+동.*$/g, '').trim();
@@ -10087,9 +10144,7 @@ function mountOnbidMap(list) {
       try {
         const res = await vworldJsonp(`https://api.vworld.kr/req/address?service=address&request=getcoord&version=2.0&crs=epsg:4326&address=${encodeURIComponent(cleanAddr)}&refine=true&simple=false&format=json&type=parcel&key=${encodeURIComponent(vwKey)}`);
         const pt = res?.response?.result?.point;
-        if (pt?.x && pt?.y) {
-          ob.geoCache[key] = { lat: Number(pt.y), lng: Number(pt.x), approx: false };
-        }
+        if (pt?.x && pt?.y) ob.geoCache[key] = { lat: Number(pt.y), lng: Number(pt.x), approx: false };
       } catch {}
     });
   }
@@ -10825,6 +10880,14 @@ function renderOnbidTab() {
           </div>
         </div>
 
+        <!-- 항상 보이는 모바일·데스크톱 지도/카드/시각화 전환 바 -->
+        <div id="onbidQuickViewBar" style="display:grid;grid-template-columns:${isWide ? 'repeat(4,1fr)' : 'repeat(3,1fr)'};gap:7px">
+          ${isWide ? `<button type="button" class="btn btn-sm ${ob.viewMode === 'split' ? 'btn-primary' : 'btn-ghost'}" data-ob-view="split" style="font-weight:800;justify-content:center">🗺️ 지도+카드 분할</button>` : ''}
+          <button type="button" id="btnObQuickMap" class="btn btn-sm ${ob.viewMode === 'map' ? 'btn-primary' : 'btn-amber'}" data-ob-view="map" style="font-weight:800;justify-content:center">🗺️ 지도 보기 (${fmt(list.length)})</button>
+          <button type="button" id="btnObQuickCards" class="btn btn-sm ${ob.viewMode === 'cards' ? 'btn-primary' : 'btn-ghost'}" data-ob-view="cards" style="font-weight:800;justify-content:center">📋 카드 리스트</button>
+          <button type="button" class="btn btn-sm ${ob.showViz ? 'btn-emerald' : 'btn-ghost'}" data-ob-viz-toggle="1" style="font-weight:800;justify-content:center">📊 시각화 ${ob.showViz ? 'ON' : 'OFF'}</button>
+        </div>
+
         ${ob.snapInfo ? `<div style="padding:8px 12px;border-radius:10px;background:#ecfdf5;border:1px solid #a7f3d0;color:#065f46;font-size:12px;font-weight:700">${esc(ob.snapInfo)}</div>` : ''}
 
         <div style="background:linear-gradient(135deg,#fff7ed 0%,#fef2f2 100%);border:1px solid #fed7aa;border-radius:12px;padding:10px 12px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
@@ -10989,11 +11052,14 @@ function renderOnbidTab() {
             <div style="background:var(--surface);border:1px solid var(--border);border-radius:12px;overflow:hidden;position:${isWide && showCards ? 'sticky' : 'static'};top:12px">
               <div style="padding:8px 11px;background:var(--surface2);border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
                 <div style="font-size:12px;font-weight:800">🗺️ 온비드 공매 가격핀 지도 (${fmt(list.length)}개 핀)</div>
-                <div style="display:flex;gap:5px;align-items:center;font-size:10.5px">
+                <div style="display:flex;gap:5px;align-items:center;flex-wrap:wrap;font-size:10.5px">
                   <span style="color:#dc2626;font-weight:800">●30%↓</span>
                   <span style="color:#ea580c;font-weight:800">●50%↓</span>
                   <span style="color:#059669;font-weight:800">●70%↓</span>
-                  <button type="button" id="btnObMapBase" class="btn btn-sm btn-ghost" style="padding:2px 7px;font-size:11px">${ob.mapBase === 'vsat' ? '🗺️ 일반지도' : '🛰️ 위성지도'}</button>
+                  <button type="button" id="btnObMapFit" class="btn btn-sm btn-ghost" style="padding:2px 7px;font-size:11px">🎯 전체맞춤</button>
+                  <button type="button" id="btnObMapGps" class="btn btn-sm btn-ghost" style="padding:2px 7px;font-size:11px">📍 내위치</button>
+                  <button type="button" id="btnObMapBase" class="btn btn-sm btn-ghost" style="padding:2px 7px;font-size:11px">${ob.mapBase === 'vsat' ? '🗺️ 일반' : '🛰️ 위성'}</button>
+                  <button type="button" id="btnObMapCad" class="btn btn-sm ${ob.mapCadastral ? 'btn-primary' : 'btn-ghost'}" style="padding:2px 7px;font-size:11px">📐 지적도</button>
                 </div>
               </div>
               <div id="onbidMapCanvas" style="width:100%;height:${ob.viewMode === 'map' ? '560px' : (isWide ? '640px' : '380px')};background:#e2e8f0"></div>
@@ -11060,7 +11126,8 @@ function renderOnbidTab() {
                               <button type="button" class="btn btn-sm btn-primary" data-ob-dtl-cltr="${esc(x.cltrMngNo || '')}" data-ob-dtl-pbct="${esc(x.pbctCdtnNo || '')}">⚡ 상세입찰·회차</button>
                               <button type="button" class="btn btn-sm ${trkCls}" data-ob-track="${esc(key)}">${trkLbl}</button>
                               <button type="button" class="btn btn-sm btn-ghost" data-ob-ics="${esc(key)}" title="입찰마감 캘린더(.ics)">📅</button>
-                              <a class="btn btn-sm btn-ghost" href="https://map.naver.com/p/search/${encodeURIComponent(fullAddr)}" target="_blank" rel="noopener" title="네이버지도">🗺️</a>
+                              <button type="button" class="btn btn-sm btn-ghost" data-ob-pin-focus="${esc(key)}" title="앱 지도에서 위치 보기">📍지도</button>
+                              <a class="btn btn-sm btn-ghost" href="https://map.naver.com/p/search/${encodeURIComponent(fullAddr)}" target="_blank" rel="noopener" title="네이버지도">↗</a>
                               <button type="button" class="btn btn-sm btn-ghost" data-ob-copy="${esc(x.cltrMngNo || '')}" title="물건관리번호 복사">📋</button>
                             </div>
                           </div>
@@ -11116,6 +11183,11 @@ function renderOnbidTab() {
         </div>
       </div>
     </div>
+    ${!isWide ? `
+      <button type="button" id="btnObMobMapFab" style="position:fixed;right:14px;bottom:76px;z-index:850;padding:11px 16px;border-radius:999px;border:none;background:${ob.viewMode === 'map' ? '#0f172a' : '#ea580c'};color:#fff;font-size:13px;font-weight:900;box-shadow:0 6px 18px rgba(15,23,42,0.35);cursor:pointer;display:flex;align-items:center;gap:6px">
+        ${ob.viewMode === 'map' ? '📋 카드 보기' : `🗺️ 지도 보기 (${fmt(list.length)})`}
+      </button>
+    ` : ''}
   `;
 
   const host = $('mainStage');
@@ -11126,7 +11198,25 @@ function renderOnbidTab() {
     b.addEventListener('click', () => { ob.viewMode = b.dataset.obView; renderOnbidTab(); });
   });
   $('btnObToggleViz')?.addEventListener('click', () => { ob.showViz = !ob.showViz; renderOnbidTab(); });
+  host.querySelectorAll('[data-ob-viz-toggle]').forEach((b) => {
+    b.addEventListener('click', () => { ob.showViz = !ob.showViz; renderOnbidTab(); });
+  });
   $('btnObMapBase')?.addEventListener('click', () => { ob.mapBase = ob.mapBase === 'vsat' ? 'vbase' : 'vsat'; renderOnbidTab(); });
+  $('btnObMapCad')?.addEventListener('click', () => { ob.mapCadastral = !ob.mapCadastral; renderOnbidTab(); });
+  $('btnObMobMapFab')?.addEventListener('click', () => {
+    ob.viewMode = ob.viewMode === 'map' ? 'cards' : 'map';
+    renderOnbidTab();
+    setTimeout(() => { $('onbidMapCanvas')?.scrollIntoView({ behavior: 'smooth', block: 'center' }); }, 80);
+  });
+  host.querySelectorAll('[data-ob-pin-focus]').forEach((b) => {
+    b.addEventListener('click', () => {
+      ob.focusKey = b.dataset.obPinFocus;
+      if (!isWide) ob.viewMode = 'map';
+      else if (ob.viewMode === 'cards') ob.viewMode = 'split';
+      renderOnbidTab();
+      setTimeout(() => { $('onbidMapCanvas')?.scrollIntoView({ behavior: 'smooth', block: 'center' }); }, 80);
+    });
+  });
   host.querySelectorAll('[data-ob-prpt]').forEach((b) => {
     b.addEventListener('click', () => { ob.prptDivCd = b.dataset.obPrpt; ob.page = 1; ob.totalAll = 0; fetchOnbidData(); });
   });
